@@ -82,11 +82,13 @@ No requiere `npm install` ni `node_modules` (usa `node:test` nativo de Node):
 node --test momo_web/tests/*.test.js
 ```
 
-## Despliegue en tu servidor
+## Despliegue en tu servidor / GitHub Pages
 
-Sube únicamente el contenido de `momo_web/` a cualquier hosting estático (GitHub Pages, Cloudflare Pages, Netlify, Vercel o Nginx/Apache).
+- **GitHub Pages (automático):** el repositorio incluye [.github/workflows/pages.yml](.github/workflows/pages.yml) y `.nojekyll`. Cada push a `main` ejecuta los tests y publica la app en:
+  `https://dotdeivid.github.io/momo_web/`
+- **Hosting propio:** sube únicamente el contenido de `momo_web/` (`index.html`, `styles/`, `src/`) a Cloudflare Pages, Netlify, Vercel o Nginx/Apache.
 
-Para reforzar en producción que el navegador no sirva la app desde caché sin conexión, configura el encabezado HTTP:
+Para reforzar en producción que el navegador no sirva la app desde caché sin conexión, en servidores propios puedes configurar el encabezado HTTP:
 
 ```text
 Cache-Control: no-store
