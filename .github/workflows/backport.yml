@@ -1,0 +1,43 @@
+name: Backport
+
+# When a hotfix/* pull request is merged into main, opens a pull request that
+# brings the fix back into develop, from a backport/* branch created at the
+# merge commit (so conflicts are resolved there, never on main).
+#
+# The pull request is opened with GITHUB_TOKEN, so it does not trigger CI: the
+# hotfix already ran it, and the next develop -> main pull request runs it again.
+# Pushing a conflict resolution to the backport/* branch does trigger CI.
+#
+# Requires Settings > Actions > General > "Allow GitHub Actions to create and
+# approve pull requests". The workflow must be on main to run.
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  backport:
+    if: github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'hotfix/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Open backport pull request into develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HOTFIX: ${{ github.event.pull_request.head.ref }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          branch="backport/${HOTFIX#hotfix/}"
+          gh api "repos/$REPO/git/refs" -f ref="refs/heads/$branch" -f sha="$MERGE_SHA" > /dev/null
+          gh pr create --repo "$REPO" --base develop --head "$branch" \
+            --title "backport: $TITLE" \
+            --body "Brings #$NUMBER (\`$HOTFIX\`) back into develop. Opened automatically; CI does not run on it.
+
+          If GitHub reports conflicts, resolve them on \`$branch\` (not on main)."
