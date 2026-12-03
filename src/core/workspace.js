@@ -1,0 +1,624 @@
+/**
+ * Ephemeral browser-only workspace manager & pure path helpers.
+ * Reads local folders/files in memory via File System Access API or <input>/Drag&Drop,
+ * never uploading anything to any server.
+ */
+
+const MAX_TEXT_BYTES = 10 * 1024 * 1024; // 10 MB, matching Android guard.
+const MARKDOWN_EXTS = new Set(['md', 'markdown', 'txt']);
+const IMAGE_MIME = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  svg: 'image/svg+xml',
+  webp: 'image/webp',
+};
+
+export function extensionOf(name) {
+  const dot = String(name || '').lastIndexOf('.');
+  return dot <= 0 ? '' : name.slice(dot + 1).toLowerCase();
+}
+
+export function isMarkdownFile(name) {
+  return MARKDOWN_EXTS.has(extensionOf(name));
+}
+
+export function isImageFile(name) {
+  return Object.prototype.hasOwnProperty.call(IMAGE_MIME, extensionOf(name));
+}
+
+export function isHiddenSegment(name) {
+  return !name || name.startsWith('.') || name === 'node_modules';
+}
+
+export function normalizePath(path) {
+  const raw = String(path || '').replace(/\\/g, '/');
+  const out = [];
+  for (const part of raw.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (out.length > 0) out.pop();
+    } else {
+      out.push(part);
+    }
+  }
+  return out.join('/');
+}
+
+export function dirname(path) {
+  const norm = normalizePath(path);
+  const slash = norm.lastIndexOf('/');
+  return slash === -1 ? '' : norm.slice(0, slash);
+}
+
+export function basename(path) {
+  const norm = normalizePath(path);
+  const slash = norm.lastIndexOf('/');
+  return slash === -1 ? norm : norm.slice(slash + 1);
+}
+
+export function resolveRelativePath(baseFilePath, relativePath) {
+  let clean = String(relativePath || '').split('#')[0].split('?')[0].trim();
+  if (!clean) return '';
+  try {
+    clean = decodeURIComponent(clean);
+  } catch {
+    // Keep raw if malformed percent encoding.
+  }
+  if (clean.startsWith('/')) return normalizePath(clean.slice(1));
+  const baseDir = baseFilePath ? dirname(baseFilePath) : '';
+  return normalizePath(baseDir ? `${baseDir}/${clean}` : clean);
+}
+
+export function filterWorkspaceEntries(entries, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return entries;
+  return entries.filter(
+    (e) => e.name.toLowerCase().includes(q) || e.folder.toLowerCase().includes(q),
+  );
+}
+
+export function buildSnippet(text, index, queryLength) {
+  const start = Math.max(0, index - 30);
+  const end = Math.min(text.length, index + queryLength + 50);
+  let snippet = text.slice(start, end).replace(/\s+/g, ' ').trim();
+  if (start > 0) snippet = `…${snippet}`;
+  if (end < text.length) snippet = `${snippet}…`;
+  return snippet;
+}
+
+function decodeTextBytes(buffer) {
+  if (buffer.byteLength > MAX_TEXT_BYTES) {
+    throw new Error('File is larger than 10 MB.');
+  }
+  try {
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    return { text: decoder.decode(buffer), utf8Valid: true };
+  } catch {
+    const fallback = new TextDecoder('windows-1252', { fatal: false });
+    return { text: fallback.decode(buffer), utf8Valid: false };
+  }
+}
+
+function pickViaInput({ accept = '', multiple = false, directory = false } = {}) {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    if (accept) input.accept = accept;
+    input.multiple = multiple || directory;
+    if (directory) input.webkitdirectory = true;
+    input.style.display = 'none';
+    let settled = false;
+    const finish = (files) => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      resolve(files);
+    };
+    input.addEventListener('change', () => finish(Array.from(input.files || [])));
+    input.addEventListener('cancel', () => finish([]));
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+async function readHandleTree(dirHandle, prefix, collect) {
+  for await (const [name, handle] of dirHandle.entries()) {
+    if (isHiddenSegment(name)) continue;
+    const rel = prefix ? `${prefix}/${name}` : name;
+    if (handle.kind === 'directory') {
+      await readHandleTree(handle, rel, collect);
+    } else {
+      collect.push({ path: rel, name, handle, file: null });
+    }
+  }
+}
+
+async function readDroppedDirectory(dirEntry, prefix, collect) {
+  const reader = dirEntry.createReader();
+  const readBatch = () =>
+    new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+  while (true) {
+    const entries = await readBatch();
+    if (!entries.length) break;
+    for (const entry of entries) {
+      if (isHiddenSegment(entry.name)) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory) {
+        await readDroppedDirectory(entry, rel, collect);
+      } else if (entry.isFile) {
+        const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+        collect.push({ path: rel, name: entry.name, handle: null, file });
+      }
+    }
+  }
+}
+
+async function getDirectoryHandleForPath(rootHandle, relDir, create = false) {
+  let current = rootHandle;
+  const parts = normalizePath(relDir).split('/').filter(Boolean);
+  for (const part of parts) {
+    current = await current.getDirectoryHandle(part, { create });
+  }
+  return current;
+}
+
+export function createWorkspace({ extraExtensions = new Set() } = {}) {
+  let workspaceName = null;
+  let rootHandle = null;
+  // id -> { id, name, folder, ext, inWorkspace, handle, file, writable }
+  const files = new Map();
+  // id -> blob URL (revoked on clear or reset)
+  const blobUrls = new Map();
+  let syntheticSeq = 0;
+
+  function isListedDoc(name) {
+    const ext = extensionOf(name);
+    return MARKDOWN_EXTS.has(ext) || extraExtensions.has(ext);
+  }
+
+  function revokeBlobUrls() {
+    for (const url of blobUrls.values()) {
+      URL.revokeObjectURL(url);
+    }
+    blobUrls.clear();
+  }
+
+  function clearWorkspace() {
+    revokeBlobUrls();
+    files.clear();
+    workspaceName = null;
+    rootHandle = null;
+  }
+
+  function indexItems(rawItems, rootName) {
+    clearWorkspace();
+    workspaceName = rootName;
+    for (const item of rawItems) {
+      const path = normalizePath(item.path);
+      if (!path) continue;
+      const ext = extensionOf(item.name);
+      if (!isListedDoc(item.name) && !isImageFile(item.name)) continue;
+      files.set(path, {
+        id: path,
+        name: item.name,
+        folder: dirname(path),
+        ext,
+        inWorkspace: true,
+        handle: item.handle || null,
+        file: item.file || null,
+      });
+    }
+  }
+
+  function listEntries() {
+    if (!workspaceName) return null;
+    const out = [];
+    for (const item of files.values()) {
+      if (isListedDoc(item.name)) {
+        out.push({ id: item.id, name: item.name, folder: item.folder, ext: item.ext });
+      }
+    }
+    out.sort((a, b) => a.id.localeCompare(b.id, undefined, { sensitivity: 'base' }));
+    return out;
+  }
+
+  async function openFolder() {
+    if (typeof window.showDirectoryPicker === 'function') {
+      try {
+        const dir = await window.showDirectoryPicker({ mode: 'read' });
+        const collected = [];
+        await readHandleTree(dir, '', collected);
+        indexItems(collected, dir.name);
+        rootHandle = dir;
+        return true;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return false;
+        // Fall through to webkitdirectory input if picker blocked/unsupported.
+      }
+    }
+
+    const picked = await pickViaInput({ directory: true });
+    if (!picked.length) return false;
+    const firstRel = picked[0].webkitRelativePath || picked[0].name;
+    const rootName = firstRel.includes('/') ? firstRel.split('/')[0] : 'Folder';
+    const collected = [];
+    for (const file of picked) {
+      const rel = file.webkitRelativePath || file.name;
+      const parts = rel.split('/');
+      const stripped = parts.length > 1 ? parts.slice(1).join('/') : rel;
+      if (stripped.split('/').some(isHiddenSegment)) continue;
+      collected.push({ path: stripped, name: file.name, handle: null, file });
+    }
+    indexItems(collected, rootName);
+    return true;
+  }
+
+  async function refreshFromHandle() {
+    if (!rootHandle) return;
+    const collected = [];
+    await readHandleTree(rootHandle, '', collected);
+    const keepExternal = [];
+    for (const [k, v] of files.entries()) {
+      if (!v.inWorkspace) keepExternal.push([k, v]);
+    }
+    indexItems(collected, rootHandle.name);
+    for (const [k, v] of keepExternal) files.set(k, v);
+  }
+
+  async function getFileObject(item) {
+    if (item.handle) return item.handle.getFile();
+    if (item.file) return item.file;
+    throw new Error('File no longer accessible');
+  }
+
+  async function openSingleFile() {
+    let file = null;
+    let handle = null;
+    if (typeof window.showOpenFilePicker === 'function') {
+      try {
+        const [picked] = await window.showOpenFilePicker({
+          multiple: false,
+          types: [
+            {
+              description: 'Markdown & text',
+              accept: { 'text/markdown': ['.md', '.markdown'], 'text/plain': ['.txt'] },
+            },
+          ],
+        });
+        if (!picked) return null;
+        handle = picked;
+        file = await picked.getFile();
+      } catch (err) {
+        if (err && err.name === 'AbortError') return null;
+      }
+    }
+    if (!file) {
+      const [picked] = await pickViaInput({ accept: '.md,.markdown,.txt,text/markdown,text/plain' });
+      if (!picked) return null;
+      file = picked;
+    }
+
+    // Check if the file matches an entry already in the open workspace by name when unique.
+    const id = `__external_${++syntheticSeq}/${file.name}`;
+    files.set(id, {
+      id,
+      name: file.name,
+      folder: '',
+      ext: extensionOf(file.name),
+      inWorkspace: false,
+      handle,
+      file,
+    });
+    return readDocument(id);
+  }
+
+  async function importDataTransfer(dataTransfer) {
+    const items = Array.from(dataTransfer.items || []);
+    const collectedDirs = [];
+    const looseFiles = [];
+
+    for (const item of items) {
+      if (item.kind !== 'file') continue;
+      const entry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
+      if (entry && entry.isDirectory) {
+        const dirItems = [];
+        await readDroppedDirectory(entry, '', dirItems);
+        collectedDirs.push({ name: entry.name, items: dirItems });
+      } else {
+        const f = item.getAsFile();
+        if (f) looseFiles.push(f);
+      }
+    }
+
+    if (collectedDirs.length > 0) {
+      const first = collectedDirs[0];
+      indexItems(first.items, first.name);
+      return { kind: 'folder', entries: listEntries() };
+    }
+
+    if (!looseFiles.length && dataTransfer.files?.length) {
+      looseFiles.push(...Array.from(dataTransfer.files));
+    }
+
+    const opened = [];
+    for (const file of looseFiles) {
+      if (isListedDoc(file.name)) {
+        const id = `__external_${++syntheticSeq}/${file.name}`;
+        files.set(id, {
+          id,
+          name: file.name,
+          folder: '',
+          ext: extensionOf(file.name),
+          inWorkspace: false,
+          handle: null,
+          file,
+        });
+        opened.push(id);
+      }
+    }
+    return { kind: 'files', ids: opened };
+  }
+
+  async function readDocument(id) {
+    const item = files.get(id);
+    if (!item) throw new Error('File not found in workspace');
+    const file = await getFileObject(item);
+    const buffer = await file.arrayBuffer();
+    const { text, utf8Valid } = decodeTextBytes(buffer);
+    return {
+      id: item.id,
+      name: item.name,
+      text,
+      readOnly: !utf8Valid || !item.handle,
+      inWorkspace: item.inWorkspace,
+    };
+  }
+
+  async function readBytes(id) {
+    const item = files.get(id);
+    if (!item) throw new Error('File not found in workspace');
+    const file = await getFileObject(item);
+    return new Uint8Array(await file.arrayBuffer());
+  }
+
+  async function ensureWritableHandle(handle) {
+    if (!handle || typeof handle.requestPermission !== 'function') return false;
+    const current = await handle.queryPermission({ mode: 'readwrite' });
+    if (current === 'granted') return true;
+    const requested = await handle.requestPermission({ mode: 'readwrite' });
+    return requested === 'granted';
+  }
+
+  async function writeDocument(id, content) {
+    const item = files.get(id);
+    if (!item || !item.handle) throw new Error('Read-only document');
+    const granted = await ensureWritableHandle(item.handle);
+    if (!granted) throw new Error('Write permission denied');
+    const writable = await item.handle.createWritable();
+    await writable.write(content);
+    await writable.close();
+  }
+
+  async function createInWorkspace(name, content) {
+    if (!rootHandle) throw new Error('No writable folder');
+    const granted = await ensureWritableHandle(rootHandle);
+    if (!granted) throw new Error('Write permission denied');
+    const fileHandle = await rootHandle.getFileHandle(name, { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(content);
+    await writable.close();
+    const path = normalizePath(name);
+    files.set(path, {
+      id: path,
+      name,
+      folder: '',
+      ext: extensionOf(name),
+      inWorkspace: true,
+      handle: fileHandle,
+      file: null,
+    });
+    return { id: path, name };
+  }
+
+  async function saveAsFile(suggestedName, content) {
+    if (typeof window.showSaveFilePicker === 'function') {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName,
+          types: [
+            {
+              description: 'Markdown',
+              accept: { 'text/markdown': ['.md', '.markdown'], 'text/plain': ['.txt'] },
+            },
+          ],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(content);
+        await writable.close();
+        const file = await handle.getFile();
+        const id = `__external_${++syntheticSeq}/${file.name}`;
+        files.set(id, {
+          id,
+          name: file.name,
+          folder: '',
+          ext: extensionOf(file.name),
+          inWorkspace: false,
+          handle,
+          file,
+        });
+        return { id, name: file.name, downloaded: false };
+      } catch (err) {
+        if (err && err.name === 'AbortError') return null;
+      }
+    }
+
+    // Browser download fallback (cannot re-bind handle in place).
+    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = suggestedName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return { id: null, name: suggestedName, downloaded: true };
+  }
+
+  async function renameDocument(id, newName) {
+    const item = files.get(id);
+    if (!item || !item.handle || !rootHandle) throw new Error('Cannot rename');
+    const granted = await ensureWritableHandle(rootHandle);
+    if (!granted) throw new Error('Write permission denied');
+    const parentDir = await getDirectoryHandleForPath(rootHandle, item.folder, false);
+    const file = await item.handle.getFile();
+    const bytes = await file.arrayBuffer();
+    const nextHandle = await parentDir.getFileHandle(newName, { create: true });
+    const writable = await nextHandle.createWritable();
+    await writable.write(bytes);
+    await writable.close();
+    await parentDir.removeEntry(item.name);
+    const nextId = item.folder ? `${item.folder}/${newName}` : newName;
+    files.delete(id);
+    files.set(nextId, {
+      id: nextId,
+      name: newName,
+      folder: item.folder,
+      ext: extensionOf(newName),
+      inWorkspace: true,
+      handle: nextHandle,
+      file: null,
+    });
+    return { id: nextId, name: newName };
+  }
+
+  async function deleteDocument(id) {
+    const item = files.get(id);
+    if (!item || !item.handle || !rootHandle) throw new Error('Cannot delete');
+    const granted = await ensureWritableHandle(rootHandle);
+    if (!granted) throw new Error('Write permission denied');
+    const parentDir = await getDirectoryHandleForPath(rootHandle, item.folder, false);
+    await parentDir.removeEntry(item.name);
+    files.delete(id);
+  }
+
+  async function importImage(currentDocId) {
+    const [imgFile] = await pickViaInput({ accept: 'image/*' });
+    if (!imgFile) return null;
+
+    if (rootHandle && (await ensureWritableHandle(rootHandle))) {
+      const assetsDir = await getDirectoryHandleForPath(rootHandle, 'assets', true);
+      const uniqueName = `${Date.now()}-${imgFile.name.replace(/\s+/g, '_')}`;
+      const handle = await assetsDir.getFileHandle(uniqueName, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(await imgFile.arrayBuffer());
+      await writable.close();
+      const fullPath = `assets/${uniqueName}`;
+      files.set(fullPath, {
+        id: fullPath,
+        name: uniqueName,
+        folder: 'assets',
+        ext: extensionOf(uniqueName),
+        inWorkspace: true,
+        handle,
+        file: null,
+      });
+      // Compute relative path from currentDocId's directory.
+      const baseDir = currentDocId ? dirname(currentDocId) : '';
+      if (!baseDir) return fullPath;
+      const depth = baseDir.split('/').filter(Boolean).length;
+      return `${'../'.repeat(depth)}${fullPath}`;
+    }
+
+    // Fallback when workspace is read-only / no folder open: embed as data URL.
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('Could not read image'));
+      reader.readAsDataURL(imgFile);
+    });
+  }
+
+  async function resolveImageUrl(baseDocId, rawSrc) {
+    const target = resolveRelativePath(baseDocId, rawSrc);
+    if (!target) return null;
+    const item = files.get(target);
+    if (!item) return null;
+    if (blobUrls.has(target)) return blobUrls.get(target);
+    const file = await getFileObject(item);
+    const url = URL.createObjectURL(file);
+    blobUrls.set(target, url);
+    return url;
+  }
+
+  function resolveMarkdownLink(baseDocId, rawHref) {
+    const target = resolveRelativePath(baseDocId, rawHref);
+    if (!target) return null;
+    const item = files.get(target);
+    return item && isMarkdownFile(item.name) ? item.id : null;
+  }
+
+  async function searchContent(query) {
+    const q = String(query || '').trim().toLowerCase();
+    if (q.length < 3) return [];
+    const results = [];
+    for (const item of files.values()) {
+      if (!item.inWorkspace || !isMarkdownFile(item.name)) continue;
+      try {
+        const file = await getFileObject(item);
+        if (file.size > MAX_TEXT_BYTES) continue;
+        const text = await file.text();
+        const idx = text.toLowerCase().indexOf(q);
+        if (idx === -1) continue;
+        results.push({
+          id: item.id,
+          name: item.name,
+          folder: item.folder,
+          snippet: buildSnippet(text, idx, q.length),
+        });
+        if (results.length >= 50) break;
+      } catch {
+        // Skip unreadable files.
+      }
+    }
+    return results;
+  }
+
+  function isInWorkspace(id) {
+    if (!id) return true;
+    const item = files.get(id);
+    return Boolean(item && item.inWorkspace);
+  }
+
+  function canManageFiles() {
+    return Boolean(rootHandle);
+  }
+
+  return {
+    get workspaceName() { return workspaceName; },
+    get hasWorkspace() { return workspaceName !== null; },
+    get hasWritableFolder() { return Boolean(rootHandle); },
+    listEntries,
+    openFolder,
+    openSingleFile,
+    importDataTransfer,
+    refreshFromHandle,
+    clearWorkspace,
+    readDocument,
+    readBytes,
+    writeDocument,
+    createInWorkspace,
+    saveAsFile,
+    renameDocument,
+    deleteDocument,
+    importImage,
+    resolveImageUrl,
+    resolveMarkdownLink,
+    revokeBlobUrls,
+    searchContent,
+    isInWorkspace,
+    canManageFiles,
+  };
+}

@@ -1,0 +1,135 @@
+/* Momo Web design tokens & base reset (Paper palette & Quiet Page defaults). */
+:root {
+  --bg: #F3F2EE;
+  --bar: #ECEBE7;
+  --surface: #ECEBE6;
+  --text: #1F0A09;
+  --muted: #6C6763;
+  --disabled: #B9B4B0;
+  --divider: #D6D1CE;
+  --primary: #1F0A09;
+  --on-primary: #FFFFFF;
+  --quote-bar: #DDD9D6;
+  --rule: #B4B0AD;
+  --code-bg: #E6E4DE;
+  --link: #5B3A2E;
+  --mark: #F2D98B;
+  --mark-active: #E8A33D;
+  --selection: #D9CFC4;
+  --error: #9C4A3E;
+  --scrim: rgba(0, 0, 0, 0.6);
+
+  /* Two-voice typography: mono operates, serif reads. */
+  --font-ui: 'Noto Sans Mono', monospace;
+  --font-body: 'Noto Serif', serif;
+  --font-heading: 'Noto Serif', serif;
+  --font-mono: 'Noto Sans Mono', monospace;
+
+  /* Page style tokens (Quiet Page defaults). */
+  --body-size: 17px;
+  --line-height: 1.75;
+  --text-scale: 1;
+  --h1-rule: 1px;
+  --h2-rule: 0;
+  --h2-pad: 0;
+  --quote-style: normal;
+  --code-radius: 0.6em;
+  --content-max: none;
+  --card-radius: 16px;
+  --button-radius: 10px;
+  --bar-bg: var(--bar);
+  --bar-border: none;
+  --label-color: var(--muted);
+
+  /* Syntax highlighting (light). */
+  --hl-comment: #7A7470;
+  --hl-keyword: #9B2C5B;
+  --hl-string: #2F7A3E;
+  --hl-number: #B25A12;
+  --hl-title: #1F5FA8;
+  --hl-type: #7B3FA0;
+  --hl-attr: #8A6A12;
+  --hl-meta: #7A7470;
+  --hl-add: #2F7A3E;
+  --hl-del: #B3261E;
+}
+
+:root[data-dark="true"] {
+  --hl-comment: #8F8A85;
+  --hl-keyword: #F28DB3;
+  --hl-string: #9CD68D;
+  --hl-number: #F2B26B;
+  --hl-title: #7DB7F2;
+  --hl-type: #C79BEA;
+  --hl-attr: #E3C56E;
+  --hl-meta: #8F8A85;
+  --hl-add: #9CD68D;
+  --hl-del: #F28B82;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow-x: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#app {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+::selection {
+  background: var(--selection);
+}
+
+button, input, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* Subtle, paper-matched scrollbars. */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--divider);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}

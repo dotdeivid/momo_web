@@ -1,0 +1,92 @@
+/* Momo Web raw Markdown editor: synced backdrop + transparent textarea. */
+
+.editor-scroll {
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--bg);
+  cursor: text;
+}
+
+.editor-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  max-width: 100%;
+  min-height: 100%;
+  padding: 20px 48px 160px;
+}
+
+@media (max-width: 599px) {
+  .editor-stack {
+    padding: 20px 20px 160px;
+  }
+}
+
+.editor-backdrop,
+.editor-input {
+  grid-area: 1 / 1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  font-family: var(--font-ui);
+  font-size: calc(15px * var(--text-scale));
+  font-weight: 400;
+  line-height: 1.6;
+  letter-spacing: normal;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.editor-backdrop {
+  pointer-events: none;
+  user-select: none;
+  color: var(--text);
+  min-height: 100%;
+}
+
+.editor-backdrop .md-mark {
+  color: var(--muted);
+}
+
+.editor-backdrop .md-heading {
+  font-weight: 600;
+}
+
+.editor-backdrop .md-heading-mark {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.editor-backdrop mark.momo-hit {
+  background: var(--mark);
+  color: transparent;
+  border-radius: 0.15em;
+}
+
+.editor-backdrop mark.momo-hit.active {
+  background: var(--mark-active);
+}
+
+.editor-input {
+  color: transparent;
+  caret-color: var(--text);
+  background: transparent;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  min-height: 100%;
+}
+
+.editor-input::selection {
+  background: var(--selection);
+}
