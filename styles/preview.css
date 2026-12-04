@@ -468,6 +468,11 @@
   color: var(--error);
 }
 
+/* Sheet margins for printing / Save as PDF (the content itself has no padding there). */
+@page {
+  margin: 18mm 16mm;
+}
+
 @media print {
   html, body {
     background: #fff !important;
@@ -525,11 +530,48 @@
   }
 
   #momo-lightbox,
+  #momo-laser,
   .preview-content .copy-btn {
     display: none !important;
   }
 
   .preview-content .momo-mermaid {
     overflow: visible;
+  }
+}
+
+/* Laser pointer: strokes in document coordinates inside .preview-scroll, never hit-testable. */
+#momo-laser {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 50;
+  transition: opacity 0.4s;
+}
+
+#momo-laser path {
+  fill: none;
+  stroke: #FF1F1F;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#momo-laser.fading {
+  opacity: 0;
+}
+
+.preview-scroll.laser-active {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@media (pointer: fine) {
+  .preview-scroll.laser-active {
+    cursor: crosshair;
   }
 }

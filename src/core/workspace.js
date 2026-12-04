@@ -216,7 +216,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     if (!workspaceName) return null;
     const out = [];
     for (const item of files.values()) {
-      if (isListedDoc(item.name)) {
+      if (item.inWorkspace && isListedDoc(item.name)) {
         out.push({ id: item.id, name: item.name, folder: item.folder, ext: item.ext });
       }
     }
@@ -257,14 +257,29 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
 
   async function refreshFromHandle() {
     if (!rootHandle) return;
+    const dir = rootHandle;
     const collected = [];
-    await readHandleTree(rootHandle, '', collected);
-    const keepExternal = [];
+    await readHandleTree(dir, '', collected);
     for (const [k, v] of files.entries()) {
-      if (!v.inWorkspace) keepExternal.push([k, v]);
+      if (v.inWorkspace) files.delete(k);
     }
-    indexItems(collected, rootHandle.name);
-    for (const [k, v] of keepExternal) files.set(k, v);
+    workspaceName = dir.name;
+    rootHandle = dir;
+    for (const item of collected) {
+      const path = normalizePath(item.path);
+      if (!path) continue;
+      const ext = extensionOf(item.name);
+      if (!isListedDoc(item.name) && !isImageFile(item.name)) continue;
+      files.set(path, {
+        id: path,
+        name: item.name,
+        folder: dirname(path),
+        ext,
+        inWorkspace: true,
+        handle: item.handle || null,
+        file: item.file || null,
+      });
+    }
   }
 
   async function getFileObject(item) {

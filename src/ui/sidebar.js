@@ -14,6 +14,7 @@ export function createSidebar({
   onOpenFolder,
   onOpenFile,
   onCloseFolder,
+  onRefresh,
   searchContent,
 }) {
   const aside = document.createElement('aside');
@@ -39,7 +40,16 @@ export function createSidebar({
   folderNameEl.className = 'sidebar-folder-name';
   folderNameEl.textContent = 'No folder';
 
-  header.append(upBtn, folderNameEl);
+  const refreshBtn = document.createElement('button');
+  refreshBtn.type = 'button';
+  refreshBtn.className = 'bar-icon-btn';
+  refreshBtn.title = 'Refresh folder';
+  refreshBtn.setAttribute('aria-label', 'Refresh folder');
+  refreshBtn.innerHTML = iconSvg('refresh', 18);
+  refreshBtn.hidden = true;
+  refreshBtn.addEventListener('click', () => onRefresh?.());
+
+  header.append(upBtn, folderNameEl, refreshBtn);
 
   // Filter
   const filterWrap = document.createElement('div');
@@ -99,6 +109,7 @@ export function createSidebar({
     currentId: null,
     outsideWorkspace: false,
     canManage: false,
+    canRefresh: false,
     open: true,
   };
   let contentMatches = [];
@@ -305,6 +316,7 @@ export function createSidebar({
     const atRoot = !state.folder;
     header.classList.toggle('at-root', atRoot);
     upBtn.hidden = atRoot;
+    refreshBtn.hidden = !state.canRefresh;
     folderNameEl.textContent = atRoot
       ? state.workspaceName || 'Workspace'
       : state.folder.split('/').pop();
