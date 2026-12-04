@@ -4,7 +4,6 @@
  */
 
 import { loadMermaid } from '../config/cdn.js';
-import { attachTextZoom } from '../core/text_zoom.js';
 import { iconSvg } from '../ui/icons.js';
 
 const ALERT_TITLES = {
@@ -542,11 +541,6 @@ export function createPreviewEngine({ container, scrollContainer, callbacks = {}
   container.addEventListener('click', onClick, true);
   scrollContainer.addEventListener('scroll', onScroll, { passive: true });
   document.addEventListener('keydown', onKeyDown);
-  const detachZoom = attachTextZoom({
-    scrollEl: scrollContainer,
-    onCommitScale: (scale) => callbacks.onZoom?.(scale),
-    onSuppressScroll: suppressScroll,
-  });
 
   return {
     render(markdown, { force = false } = {}) {
@@ -664,7 +658,6 @@ export function createPreviewEngine({ container, scrollContainer, callbacks = {}
     },
 
     destroy() {
-      detachZoom();
       container.removeEventListener('click', onClick, true);
       scrollContainer.removeEventListener('scroll', onScroll);
       document.removeEventListener('keydown', onKeyDown);

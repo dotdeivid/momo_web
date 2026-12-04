@@ -34,6 +34,7 @@ const PATHS = {
   zoom_out: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8M8 11h6"/>',
   text_decrease: '<path d="M3 17 7.5 6 12 17M4.4 13.8h6.2M15 12h6"/>',
   text_increase: '<path d="M2.5 17 7 6l4.5 11M3.9 13.8h6.2M14.5 12h6M17.5 9v6"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0 2 5.3M20 4v7h-7"/>',
 };
 
 export function iconSvg(name, size = 20) {
