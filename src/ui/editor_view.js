@@ -5,9 +5,8 @@
 
 import { renderHighlightedHtml } from '../core/editor_highlight.js';
 import { continueList } from '../core/markdown_format.js';
-import { attachTextZoom } from '../core/text_zoom.js';
 
-export function createEditorView({ onTyping, onAtomicValue, onTextScale }) {
+export function createEditorView({ onTyping, onAtomicValue }) {
   const scroll = document.createElement('div');
   scroll.className = 'editor-scroll';
 
@@ -112,16 +111,9 @@ export function createEditorView({ onTyping, onAtomicValue, onTextScale }) {
     });
   }
 
-  const detachZoom = attachTextZoom({
-    scrollEl: scroll,
-    onCommitScale: (scale) => onTextScale?.(scale),
-  });
-
   return {
     el: scroll,
-    destroy() {
-      detachZoom();
-    },
+    destroy() {},
     focus() {
       textarea.focus();
     },

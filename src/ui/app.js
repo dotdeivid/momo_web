@@ -9,6 +9,7 @@ import * as MarkdownFormat from '../core/markdown_format.js';
 import { createSettingsStore } from '../core/storage.js';
 import { createWorkspace, extensionOf } from '../core/workspace.js';
 import { findViewerForExtension } from '../features/document_viewer.js';
+import { createLaserPointer } from '../preview/laser_pointer.js';
 import { createPreviewEngine } from '../preview/preview_engine.js';
 import {
   askFileName,
@@ -52,7 +53,9 @@ export function createApp({ mountEl, viewers = [] }) {
   let currentFolder = '';
   let entries = null;
   let findOpen = false;
+  let laserOn = false;
   let barsHidden = false;
+  let leftTab = false;
   let justSaved = false;
   let autosaving = false;
   let autosaveTimer = null;
@@ -89,10 +92,6 @@ export function createApp({ mountEl, viewers = [] }) {
       });
     }
     preview?.refreshMermaidForTheme(prevDark !== resolved.theme.isDark);
-  }
-
-  function setTextScale(scale) {
-    applyAppearance({ ...appearance, textScale: clampTextScale(scale) }, { persist: true });
   }
 
   // ---- Shell DOM -----------------------------------------------------------------------------
@@ -162,11 +161,10 @@ export function createApp({ mountEl, viewers = [] }) {
       scheduleAutosave();
       if (findOpen && session.mode === 'edit') searchEditor(findBar.query, { keepActive: true });
     },
-    onTextScale(scale) {
-      setTextScale(scale);
-    },
   });
   editorView.el.hidden = true;
+
+  const laser = createLaserPointer({ scrollContainer: previewScroll });
 
   const preview = createPreviewEngine({
     container: previewContent,
@@ -206,15 +204,13 @@ export function createApp({ mountEl, viewers = [] }) {
           renderChrome();
         }
       },
-      onZoom(scale) {
-        setTextScale(scale);
-      },
     },
   });
 
   const topBar = createTopBar({
     onFiles() {
       sidebarOpen = !sidebarOpen;
+      if (sidebarOpen) void refreshWorkspace();
       renderChrome();
     },
     onBack() {
@@ -233,6 +229,10 @@ export function createApp({ mountEl, viewers = [] }) {
         if (session.mode === 'preview') preview.render(session.text);
         scheduleAutosave();
       }
+    },
+    onLaser() {
+      laserOn = !laserOn;
+      renderChrome();
     },
     onSearch() {
       openSearch();
@@ -300,6 +300,9 @@ export function createApp({ mountEl, viewers = [] }) {
     onCloseFolder() {
       void closeFolder();
     },
+    onRefresh() {
+      void refreshWorkspace({ notify: true });
+    },
     searchContent: (q) => workspace.searchContent(q),
   });
 
@@ -338,6 +341,7 @@ export function createApp({ mountEl, viewers = [] }) {
 
     formatTop.setVisible(editing);
     formatBottom.setVisible(editing);
+    laser.setEnabled(laserOn && hasActiveDoc && previewing);
 
     const hideBars = barsHidden && hasActiveDoc && previewing;
     topBar.update({
@@ -350,6 +354,7 @@ export function createApp({ mountEl, viewers = [] }) {
       readOnly: session.readOnly,
       canUndo: session.canUndo,
       canRedo: session.canRedo,
+      laserOn,
       previewing,
       hidden: hideBars,
     });
@@ -365,6 +370,7 @@ export function createApp({ mountEl, viewers = [] }) {
       currentId: hasActiveDoc ? session.id : null,
       outsideWorkspace: hasActiveDoc && workspace.hasWorkspace && !workspace.isInWorkspace(session.id),
       canManage: workspace.canManageFiles(),
+      canRefresh: workspace.hasWritableFolder,
       open: sidebarOpen,
     });
   }
@@ -409,6 +415,7 @@ export function createApp({ mountEl, viewers = [] }) {
   async function loadDocument(file) {
     rememberPosition();
     resetImages();
+    laser.clear();
     barsHidden = false;
     hasActiveDoc = true;
     session.load(file);
@@ -455,6 +462,7 @@ export function createApp({ mountEl, viewers = [] }) {
     if (!(await confirmDiscard())) return;
     rememberPosition();
     resetImages();
+    laser.clear();
     history.length = 0;
     barsHidden = false;
     hasActiveDoc = true;
@@ -483,10 +491,29 @@ export function createApp({ mountEl, viewers = [] }) {
     renderChrome();
   }
 
+  async function refreshWorkspace({ notify = false } = {}) {
+    if (!workspace.hasWritableFolder) return;
+    try {
+      await workspace.refreshFromHandle();
+      entries = workspace.listEntries();
+      const folderGone =
+        currentFolder &&
+        !(entries || []).some(
+          (e) => e.folder === currentFolder || e.folder.startsWith(`${currentFolder}/`),
+        );
+      if (folderGone) currentFolder = '';
+      renderChrome();
+      if (notify) showToast('Folder refreshed');
+    } catch {
+      if (notify) showToast('Could not refresh the folder.');
+    }
+  }
+
   async function closeFolder() {
     if (!(await confirmDiscard())) return;
     rememberPosition();
     resetImages();
+    laser.clear();
     workspace.clearWorkspace();
     entries = null;
     currentFolder = '';
@@ -1002,13 +1029,25 @@ export function createApp({ mountEl, viewers = [] }) {
     }
   });
 
+  function onVisibilityChange() {
+    if (document.visibilityState === 'hidden') {
+      leftTab = true;
+    } else if (document.visibilityState === 'visible' && leftTab) {
+      leftTab = false;
+      void refreshWorkspace();
+    }
+  }
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
   renderChrome();
 
   return {
     destroy() {
       if (autosaveTimer !== null) clearTimeout(autosaveTimer);
       if (savedTimer !== null) clearTimeout(savedTimer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       activePdfClose?.();
+      laser.destroy();
       editorView.destroy();
       preview.destroy();
       workspace.clearWorkspace();

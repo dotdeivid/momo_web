@@ -11,6 +11,7 @@ export function createTopBar({
   onBack,
   onUndo,
   onRedo,
+  onLaser,
   onSearch,
   onToggleMode,
   onMenuAction,
@@ -82,6 +83,16 @@ export function createTopBar({
   redoBtn.innerHTML = iconSvg('redo', 22);
   redoBtn.addEventListener('click', onRedo);
 
+  const laserBtn = document.createElement('button');
+  laserBtn.type = 'button';
+  laserBtn.className = 'bar-icon-btn';
+  laserBtn.title = 'Laser pointer';
+  laserBtn.setAttribute('aria-label', 'Laser pointer');
+  laserBtn.setAttribute('aria-pressed', 'false');
+  laserBtn.innerHTML = '<span class="laser-dot" aria-hidden="true"></span>';
+  laserBtn.hidden = true;
+  laserBtn.addEventListener('click', () => onLaser?.());
+
   const searchBtn = document.createElement('button');
   searchBtn.type = 'button';
   searchBtn.className = 'bar-icon-btn';
@@ -143,6 +154,7 @@ export function createTopBar({
     savedBadge,
     undoBtn,
     redoBtn,
+    laserBtn,
     searchBtn,
     toggleBtn,
     menuBtn,
@@ -159,6 +171,7 @@ export function createTopBar({
     readOnly,
     canUndo,
     canRedo,
+    laserOn = false,
     previewing,
     hidden,
   }) {
@@ -174,6 +187,12 @@ export function createTopBar({
     redoBtn.hidden = !hasDoc || previewing;
     undoBtn.disabled = !canUndo;
     redoBtn.disabled = !canRedo;
+
+    laserBtn.hidden = !hasDoc || !previewing;
+    laserBtn.classList.toggle('laser-on', Boolean(laserOn));
+    laserBtn.setAttribute('aria-pressed', laserOn ? 'true' : 'false');
+    laserBtn.title = laserOn ? 'Laser pointer on' : 'Laser pointer';
+    laserBtn.setAttribute('aria-label', laserBtn.title);
 
     searchBtn.hidden = !hasDoc;
     toggleBtn.hidden = !hasDoc;
