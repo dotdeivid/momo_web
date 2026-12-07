@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   basename,
   buildSnippet,
+  candidateRelativePaths,
   dirname,
   extensionOf,
   filterWorkspaceEntries,
@@ -35,6 +36,8 @@ test('file type and hidden segment checks', () => {
   assert.equal(isMarkdownFile('slides.pdf'), false);
 
   assert.equal(isImageFile('diagram.webp'), true);
+  assert.equal(isImageFile('photo.avif'), true);
+  assert.equal(isImageFile('bitmap.bmp'), true);
   assert.equal(isImageFile('notes.md'), false);
 
   assert.equal(isHiddenSegment('.git'), true);
@@ -52,4 +55,16 @@ test('filterWorkspaceEntries and buildSnippet', () => {
 
   const snippet = buildSnippet('Before text with KaTeX formula inside a long paragraph.', 17, 5);
   assert.ok(snippet.includes('KaTeX'));
+});
+
+test('candidateRelativePaths resolves subfolder first then workspace root fallback', () => {
+  assert.deepEqual(candidateRelativePaths('notes/unit1.md', 'assets/pic.png'), [
+    'notes/assets/pic.png',
+    'assets/pic.png',
+  ]);
+  assert.deepEqual(candidateRelativePaths('__external_1/unit1.md', './pic.png'), [
+    '__external_1/pic.png',
+    'pic.png',
+  ]);
+  assert.deepEqual(candidateRelativePaths('root.md', 'pic.png'), ['pic.png']);
 });

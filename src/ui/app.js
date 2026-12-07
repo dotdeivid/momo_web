@@ -61,6 +61,7 @@ export function createApp({ mountEl, viewers = [] }) {
   let autosaveTimer = null;
   let savedTimer = null;
   let docGeneration = 0;
+  let folderToastShown = false;
   let activePdfClose = null;
   const resolvedImages = new Map();
   const history = [];
@@ -399,6 +400,7 @@ export function createApp({ mountEl, viewers = [] }) {
 
   function resetImages() {
     docGeneration++;
+    folderToastShown = false;
     resolvedImages.clear();
     workspace.revokeBlobUrls();
     preview.resetImages();
@@ -487,6 +489,8 @@ export function createApp({ mountEl, viewers = [] }) {
         renderChrome();
         return;
       }
+    } else if (hasActiveDoc && session.mode === 'preview') {
+      preview.render(session.text, { force: true });
     }
     renderChrome();
   }
@@ -706,19 +710,29 @@ export function createApp({ mountEl, viewers = [] }) {
     const pending = srcs.filter((s) => !resolvedImages.has(s));
     if (!pending.length) return;
     const batch = {};
+    let hasUnresolved = false;
     for (const src of pending) {
       try {
         const url = await workspace.resolveImageUrl(session.id, src);
         if (url) {
           resolvedImages.set(src, url);
           batch[src] = url;
+        } else {
+          hasUnresolved = true;
         }
       } catch {
-        // Ignore broken relative image.
+        hasUnresolved = true;
       }
     }
     if (gen !== docGeneration) return;
     if (Object.keys(batch).length) preview.setImages(batch);
+    if (hasUnresolved && !folderToastShown && !workspace.hasWorkspace) {
+      folderToastShown = true;
+      showToast('Some images could not be loaded. Open the folder to grant access.', {
+        actionLabel: 'Open folder',
+        onAction: () => void chooseFolder(),
+      });
+    }
   }
 
   async function handleLink(href) {

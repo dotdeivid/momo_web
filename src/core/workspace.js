@@ -13,6 +13,12 @@ const IMAGE_MIME = {
   gif: 'image/gif',
   svg: 'image/svg+xml',
   webp: 'image/webp',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+  avif: 'image/avif',
+  jfif: 'image/jpeg',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
 };
 
 export function extensionOf(name) {
@@ -69,6 +75,22 @@ export function resolveRelativePath(baseFilePath, relativePath) {
   if (clean.startsWith('/')) return normalizePath(clean.slice(1));
   const baseDir = baseFilePath ? dirname(baseFilePath) : '';
   return normalizePath(baseDir ? `${baseDir}/${clean}` : clean);
+}
+
+/**
+ * Candidate workspace paths for a relative reference: first relative to the document's
+ * directory, then falling back to the workspace root when the document lives in a subfolder
+ * or is an external single file.
+ */
+export function candidateRelativePaths(baseFilePath, relativePath) {
+  const primary = resolveRelativePath(baseFilePath, relativePath);
+  if (!primary) return [];
+  const out = [primary];
+  if (baseFilePath && dirname(baseFilePath)) {
+    const fromRoot = resolveRelativePath('', relativePath);
+    if (fromRoot && fromRoot !== primary) out.push(fromRoot);
+  }
+  return out;
 }
 
 export function filterWorkspaceEntries(entries, query) {
@@ -371,6 +393,17 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
           file,
         });
         opened.push(id);
+      } else if (isImageFile(file.name)) {
+        const id = normalizePath(file.name);
+        files.set(id, {
+          id,
+          name: file.name,
+          folder: '',
+          ext: extensionOf(file.name),
+          inWorkspace: false,
+          handle: null,
+          file,
+        });
       }
     }
     return { kind: 'files', ids: opened };
@@ -556,22 +589,38 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     });
   }
 
+  function lookupFile(targetPath) {
+    const exact = files.get(targetPath);
+    if (exact) return exact;
+    const lower = targetPath.toLowerCase();
+    for (const item of files.values()) {
+      if (item.id.toLowerCase() === lower) return item;
+    }
+    return null;
+  }
+
+  function lookupRelativeFile(baseDocId, rawPath) {
+    for (const candidate of candidateRelativePaths(baseDocId, rawPath)) {
+      const item = lookupFile(candidate);
+      if (item) return item;
+    }
+    return null;
+  }
+
   async function resolveImageUrl(baseDocId, rawSrc) {
-    const target = resolveRelativePath(baseDocId, rawSrc);
-    if (!target) return null;
-    const item = files.get(target);
+    const item = lookupRelativeFile(baseDocId, rawSrc);
     if (!item) return null;
-    if (blobUrls.has(target)) return blobUrls.get(target);
+    if (blobUrls.has(item.id)) return blobUrls.get(item.id);
     const file = await getFileObject(item);
-    const url = URL.createObjectURL(file);
-    blobUrls.set(target, url);
+    const mime = IMAGE_MIME[item.ext] || file.type || '';
+    const typedBlob = !file.type && mime ? file.slice(0, file.size, mime) : file;
+    const url = URL.createObjectURL(typedBlob);
+    blobUrls.set(item.id, url);
     return url;
   }
 
   function resolveMarkdownLink(baseDocId, rawHref) {
-    const target = resolveRelativePath(baseDocId, rawHref);
-    if (!target) return null;
-    const item = files.get(target);
+    const item = lookupRelativeFile(baseDocId, rawHref);
     return item && isMarkdownFile(item.name) ? item.id : null;
   }
 
