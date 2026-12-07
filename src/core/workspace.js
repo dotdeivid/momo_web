@@ -277,6 +277,52 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     return true;
   }
 
+  async function queryOrRequestRead(handle, request) {
+    if (!handle || typeof handle.queryPermission !== 'function') return 'denied';
+    const current = await handle.queryPermission({ mode: 'read' });
+    if (current === 'granted') return 'granted';
+    if (!request) return current === 'prompt' ? 'needs-permission' : 'denied';
+    const next = await handle.requestPermission({ mode: 'read' });
+    return next === 'granted' ? 'granted' : 'denied';
+  }
+
+  async function restoreFolderFromHandle(dirHandle, { request = false } = {}) {
+    if (!dirHandle) return 'denied';
+    try {
+      const perm = await queryOrRequestRead(dirHandle, request);
+      if (perm !== 'granted') return perm;
+      const collected = [];
+      await readHandleTree(dirHandle, '', collected);
+      indexItems(collected, dirHandle.name);
+      rootHandle = dirHandle;
+      return 'restored';
+    } catch {
+      return 'denied';
+    }
+  }
+
+  async function restoreFileFromHandle(fileHandle, { request = false } = {}) {
+    if (!fileHandle) return { status: 'denied' };
+    try {
+      const perm = await queryOrRequestRead(fileHandle, request);
+      if (perm !== 'granted') return { status: perm, name: fileHandle.name };
+      const file = await fileHandle.getFile();
+      const id = `__external_${++syntheticSeq}/${file.name}`;
+      files.set(id, {
+        id,
+        name: file.name,
+        folder: '',
+        ext: extensionOf(file.name),
+        inWorkspace: false,
+        handle: fileHandle,
+        file,
+      });
+      return { status: 'restored', doc: await readDocument(id) };
+    } catch {
+      return { status: 'denied' };
+    }
+  }
+
   async function refreshFromHandle() {
     if (!rootHandle) return;
     const dir = rootHandle;
@@ -660,13 +706,26 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     return Boolean(rootHandle);
   }
 
+  function getRootHandle() {
+    return rootHandle;
+  }
+
+  function getExternalHandle(id) {
+    const item = id ? files.get(id) : null;
+    return item && !item.inWorkspace ? item.handle : null;
+  }
+
   return {
     get workspaceName() { return workspaceName; },
     get hasWorkspace() { return workspaceName !== null; },
     get hasWritableFolder() { return Boolean(rootHandle); },
+    getRootHandle,
+    getExternalHandle,
     listEntries,
     openFolder,
+    restoreFolderFromHandle,
     openSingleFile,
+    restoreFileFromHandle,
     importDataTransfer,
     refreshFromHandle,
     clearWorkspace,

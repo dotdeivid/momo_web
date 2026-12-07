@@ -5,6 +5,14 @@
 
 import { appearanceCssVars, clampTextScale, fontById, styleById, themeById } from '../config/themes.js';
 import { createDocumentSession } from '../core/document_session.js';
+import {
+  clearExternalFileHandle,
+  clearWorkspaceHandle,
+  loadExternalFileHandle,
+  loadWorkspaceHandle,
+  saveExternalFileHandle,
+  saveWorkspaceHandle,
+} from '../core/handle_store.js';
 import * as MarkdownFormat from '../core/markdown_format.js';
 import { createSettingsStore } from '../core/storage.js';
 import { createWorkspace, extensionOf } from '../core/workspace.js';
@@ -13,6 +21,7 @@ import { createLaserPointer } from '../preview/laser_pointer.js';
 import { createPreviewEngine } from '../preview/preview_engine.js';
 import {
   askFileName,
+  askRecoverDraft,
   askUnsavedChanges,
   confirmClear,
   confirmDelete,
@@ -48,16 +57,23 @@ export function createApp({ mountEl, viewers = [] }) {
     textScale: clampTextScale(savedApp.textScale ?? 1.0),
   };
 
+  const savedSession = store.loadSession();
+
   let hasActiveDoc = false;
-  let sidebarOpen = window.innerWidth >= MOBILE_BREAKPOINT;
-  let currentFolder = '';
+  let sidebarOpen =
+    savedSession.sidebarOpen !== null
+      ? savedSession.sidebarOpen
+      : window.innerWidth >= MOBILE_BREAKPOINT;
+  let currentFolder = savedSession.currentFolder || '';
   let entries = null;
+  let pendingReopen = null; // { kind: 'folder' | 'file', handle, name }
   let findOpen = false;
   let laserOn = false;
   let barsHidden = false;
   let leftTab = false;
   let justSaved = false;
   let autosaving = false;
+  let draftTimer = null;
   let autosaveTimer = null;
   let savedTimer = null;
   let docGeneration = 0;
@@ -117,6 +133,7 @@ export function createApp({ mountEl, viewers = [] }) {
       <h1 class="welcome-title">Momo</h1>
       <p class="welcome-sub">A quiet Markdown reader and editor in your browser. Open a local folder or file to read with KaTeX math, Mermaid diagrams and VS Code styling.</p>
       <div class="welcome-actions">
+        <button type="button" class="btn-primary" data-welcome="reopen" hidden></button>
         <button type="button" class="btn-primary" data-welcome="folder">Open folder</button>
         <button type="button" class="btn-text" data-welcome="file">Open file</button>
         <button type="button" class="btn-text" data-welcome="new">New document</button>
@@ -154,11 +171,13 @@ export function createApp({ mountEl, viewers = [] }) {
   const editorView = createEditorView({
     onTyping(val) {
       session.recordTyping(val);
+      scheduleDraft();
       scheduleAutosave();
       if (findOpen && session.mode === 'edit') searchEditor(findBar.query, { keepActive: true });
     },
     onAtomicValue(val) {
       session.applyAtomic(val);
+      scheduleDraft();
       scheduleAutosave();
       if (findOpen && session.mode === 'edit') searchEditor(findBar.query, { keepActive: true });
     },
@@ -211,6 +230,7 @@ export function createApp({ mountEl, viewers = [] }) {
   const topBar = createTopBar({
     onFiles() {
       sidebarOpen = !sidebarOpen;
+      store.saveSession({ sidebarOpen });
       if (sidebarOpen) void refreshWorkspace();
       renderChrome();
     },
@@ -284,6 +304,7 @@ export function createApp({ mountEl, viewers = [] }) {
   const sidebar = createSidebar({
     onFolderChange(nextFolder) {
       currentFolder = nextFolder;
+      store.saveSession({ currentFolder });
       renderChrome();
     },
     onOpenEntry(entry, query) {
@@ -316,10 +337,26 @@ export function createApp({ mountEl, viewers = [] }) {
     const btn = ev.target.closest('[data-welcome]');
     if (!btn) return;
     const action = btn.getAttribute('data-welcome');
-    if (action === 'folder') void chooseFolder();
+    if (action === 'reopen') void reopenPending();
+    else if (action === 'folder') void chooseFolder();
     else if (action === 'file') void openSingleFile();
     else if (action === 'new') void startNewDocument();
   });
+
+  const reopenBtn = welcomeView.querySelector('[data-welcome="reopen"]');
+  const welcomeFolderBtn = welcomeView.querySelector('[data-welcome="folder"]');
+
+  function syncWelcomeButtons() {
+    if (!reopenBtn || !welcomeFolderBtn) return;
+    if (pendingReopen) {
+      reopenBtn.hidden = false;
+      reopenBtn.textContent = `Reopen "${pendingReopen.name}"`;
+      welcomeFolderBtn.className = 'btn-text';
+    } else {
+      reopenBtn.hidden = true;
+      welcomeFolderBtn.className = 'btn-primary';
+    }
+  }
 
   barsWrap.append(topBar.el, formatTop.el, findBar.el);
   bodyStage.append(welcomeView, editorView.el, previewScroll);
@@ -392,6 +429,36 @@ export function createApp({ mountEl, viewers = [] }) {
     }, SAVED_VISIBLE_MS);
   }
 
+  function writeDraftNow() {
+    if (!hasActiveDoc) return;
+    if (session.isDirty) {
+      store.saveDraft({
+        key: session.id || 'untitled',
+        name: session.name,
+        text: session.text,
+      });
+    } else {
+      store.clearDraft();
+    }
+  }
+
+  function scheduleDraft() {
+    if (draftTimer !== null) clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => {
+      draftTimer = null;
+      writeDraftNow();
+    }, 800);
+  }
+
+  function persistSessionNow() {
+    store.saveSession({
+      lastFileId: hasActiveDoc ? session.id : null,
+      lastMode: hasActiveDoc ? session.mode : 'preview',
+      currentFolder,
+      sidebarOpen,
+    });
+  }
+
   function rememberPosition() {
     if (!hasActiveDoc || !session.id) return;
     const line = session.mode === 'preview' ? preview.topLine() : editorView.topLine();
@@ -410,32 +477,69 @@ export function createApp({ mountEl, viewers = [] }) {
     if (!hasActiveDoc || !session.isDirty) return true;
     const choice = await askUnsavedChanges(session.name);
     if (choice === 'save') return saveDocument();
-    if (choice === 'discard') return true;
+    if (choice === 'discard') {
+      store.clearDraft();
+      return true;
+    }
     return false;
   }
 
-  async function loadDocument(file) {
+  async function offerDraftRecovery() {
+    const draft = store.getDraft();
+    if (!draft) return;
+    const expectedKey = hasActiveDoc ? session.id || 'untitled' : 'untitled';
+    if (draft.key !== expectedKey) return;
+    if (hasActiveDoc && draft.text === session.text) {
+      store.clearDraft();
+      return;
+    }
+    const recover = await askRecoverDraft(draft.name);
+    if (!recover) {
+      store.clearDraft();
+      return;
+    }
+    if (!hasActiveDoc) {
+      hasActiveDoc = true;
+      session.newDocument();
+    }
+    session.setMode('edit');
+    session.applyAtomic({ text: draft.text, start: draft.text.length, end: draft.text.length });
+    editorView.setValue(session.text, session.selectionStart, session.selectionEnd, {
+      preserveScroll: false,
+    });
+    persistSessionNow();
+    renderChrome();
+  }
+
+  async function loadDocument(file, { initialMode = 'preview' } = {}) {
     rememberPosition();
     resetImages();
     laser.clear();
     barsHidden = false;
     hasActiveDoc = true;
     session.load(file);
+    if (initialMode === 'edit') session.setMode('edit');
     editorView.setValue(session.text, 0, 0, { preserveScroll: false });
     closeFind();
     showInSidebar(file.id);
+    persistSessionNow();
     renderChrome();
-    preview.render(session.text, { force: true });
-    const savedLine = store.getPosition(file.id);
-    requestAnimationFrame(() => preview.scrollToLine(savedLine));
+    if (session.mode === 'preview') {
+      preview.render(session.text, { force: true });
+      const savedLine = store.getPosition(file.id);
+      requestAnimationFrame(() => preview.scrollToLine(savedLine));
+    } else {
+      const savedLine = store.getPosition(file.id);
+      requestAnimationFrame(() => editorView.scrollToLine(savedLine));
+    }
   }
 
-  async function openById(id, { fromLink = false, fromBack = false } = {}) {
+  async function openById(id, { fromLink = false, fromBack = false, initialMode = 'preview' } = {}) {
     if (!(await confirmDiscard())) return false;
     const previousId = hasActiveDoc ? session.id : null;
     try {
       const file = await workspace.readDocument(id);
-      await loadDocument(file);
+      await loadDocument(file, { initialMode });
       if (fromLink && previousId && previousId !== id) {
         history.push(previousId);
         renderChrome();
@@ -471,6 +575,7 @@ export function createApp({ mountEl, viewers = [] }) {
     session.newDocument();
     editorView.setValue('', 0, 0, { preserveScroll: false });
     closeFind();
+    persistSessionNow();
     renderChrome();
     requestAnimationFrame(() => editorView.focus());
   }
@@ -478,14 +583,20 @@ export function createApp({ mountEl, viewers = [] }) {
   async function chooseFolder() {
     const picked = await workspace.openFolder();
     if (!picked) return;
+    pendingReopen = null;
+    syncWelcomeButtons();
+    void saveWorkspaceHandle(workspace.getRootHandle());
+    void clearExternalFileHandle();
     entries = workspace.listEntries();
     currentFolder = '';
     sidebarOpen = true;
+    persistSessionNow();
     if (!hasActiveDoc && entries && entries.length) {
       const firstMd = entries.find((e) => !findViewerForExtension(viewers, e.ext));
       if (firstMd) {
         await openById(firstMd.id);
         if (window.innerWidth < MOBILE_BREAKPOINT) sidebarOpen = false;
+        persistSessionNow();
         renderChrome();
         return;
       }
@@ -519,6 +630,12 @@ export function createApp({ mountEl, viewers = [] }) {
     resetImages();
     laser.clear();
     workspace.clearWorkspace();
+    pendingReopen = null;
+    syncWelcomeButtons();
+    void clearWorkspaceHandle();
+    void clearExternalFileHandle();
+    store.clearDraft();
+    store.clearWorkspaceSession();
     entries = null;
     currentFolder = '';
     history.length = 0;
@@ -533,9 +650,13 @@ export function createApp({ mountEl, viewers = [] }) {
     try {
       const file = await workspace.openSingleFile();
       if (!file) return;
+      pendingReopen = null;
+      syncWelcomeButtons();
+      void saveExternalFileHandle(workspace.getExternalHandle(file.id));
       history.length = 0;
       await loadDocument(file);
       if (window.innerWidth < MOBILE_BREAKPOINT) sidebarOpen = false;
+      persistSessionNow();
       renderChrome();
     } catch (err) {
       showToast(err?.message || 'Could not open the file.');
@@ -563,6 +684,7 @@ export function createApp({ mountEl, viewers = [] }) {
       const snapshot = session.text;
       await workspace.writeDocument(session.id, session.textForSave);
       session.markSaved({ id: session.id, name: session.name, savedText: snapshot });
+      if (!session.isDirty) store.clearDraft();
       confirmSaved();
       return true;
     } catch {
@@ -595,6 +717,8 @@ export function createApp({ mountEl, viewers = [] }) {
       const ref = await workspace.createInWorkspace(fileName, session.textForSave);
       entries = workspace.listEntries();
       session.markSaved({ id: ref.id, name: ref.name, savedText: snapshot });
+      store.clearDraft();
+      persistSessionNow();
       confirmSaved();
       renderChrome();
       return true;
@@ -618,6 +742,8 @@ export function createApp({ mountEl, viewers = [] }) {
         return true;
       }
       session.markSaved({ id: res.id, name: res.name, savedText: snapshot });
+      store.clearDraft();
+      persistSessionNow();
       confirmSaved();
       return true;
     } catch {
@@ -645,7 +771,10 @@ export function createApp({ mountEl, viewers = [] }) {
       await workspace.writeDocument(targetId, session.textForSave);
       if (session.id === targetId && generation === docGeneration) {
         session.markSaved({ id: targetId, name: targetName, savedText: snapshot });
-        if (!session.isDirty) confirmSaved();
+        if (!session.isDirty) {
+          store.clearDraft();
+          confirmSaved();
+        }
       }
     } catch {
       if (session.id === targetId) session.markReadOnly();
@@ -679,6 +808,7 @@ export function createApp({ mountEl, viewers = [] }) {
       preview.render(session.text);
       requestAnimationFrame(() => preview.scrollToLine(line));
     }
+    persistSessionNow();
     if (findOpen) runSearch(findBar.query);
   }
 
@@ -1022,11 +1152,110 @@ export function createApp({ mountEl, viewers = [] }) {
     }
   });
 
+  async function restoreRestoredWorkspace() {
+    entries = workspace.listEntries();
+    const savedFolderValid =
+      currentFolder &&
+      (entries || []).some(
+        (e) => e.folder === currentFolder || e.folder.startsWith(`${currentFolder}/`),
+      );
+    if (!savedFolderValid) currentFolder = '';
+    renderChrome();
+
+    const targetId = savedSession.lastFileId;
+    const targetEntry = targetId && (entries || []).find((e) => e.id === targetId);
+    if (targetEntry && !findViewerForExtension(viewers, targetEntry.ext)) {
+      await openById(targetEntry.id, { initialMode: savedSession.lastMode });
+      await offerDraftRecovery();
+      return;
+    }
+    const firstMd = (entries || []).find((e) => !findViewerForExtension(viewers, e.ext));
+    if (firstMd) {
+      await openById(firstMd.id);
+    }
+  }
+
+  async function reopenPending() {
+    const pending = pendingReopen;
+    if (!pending) return;
+    if (pending.kind === 'folder') {
+      const status = await workspace.restoreFolderFromHandle(pending.handle, { request: true });
+      if (status === 'restored') {
+        pendingReopen = null;
+        syncWelcomeButtons();
+        await restoreRestoredWorkspace();
+        return;
+      }
+      pendingReopen = null;
+      syncWelcomeButtons();
+      void clearWorkspaceHandle();
+      showToast('Folder permission was not granted.');
+    } else if (pending.kind === 'file') {
+      const res = await workspace.restoreFileFromHandle(pending.handle, { request: true });
+      pendingReopen = null;
+      syncWelcomeButtons();
+      if (res.status === 'restored' && res.doc) {
+        await loadDocument(res.doc, { initialMode: savedSession.lastMode });
+        await offerDraftRecovery();
+      } else {
+        void clearExternalFileHandle();
+        showToast('File permission was not granted.');
+      }
+    }
+  }
+
+  async function bootSession() {
+    const dirHandle = await loadWorkspaceHandle();
+    if (dirHandle) {
+      const status = await workspace.restoreFolderFromHandle(dirHandle, { request: false });
+      if (status === 'restored') {
+        await restoreRestoredWorkspace();
+        return;
+      }
+      if (status === 'needs-permission') {
+        pendingReopen = { kind: 'folder', handle: dirHandle, name: dirHandle.name };
+        syncWelcomeButtons();
+        return;
+      }
+      void clearWorkspaceHandle();
+    }
+
+    const fileHandle = await loadExternalFileHandle();
+    if (fileHandle) {
+      const res = await workspace.restoreFileFromHandle(fileHandle, { request: false });
+      if (res.status === 'restored' && res.doc) {
+        await loadDocument(res.doc, { initialMode: savedSession.lastMode });
+        await offerDraftRecovery();
+        return;
+      }
+      if (res.status === 'needs-permission') {
+        pendingReopen = { kind: 'file', handle: fileHandle, name: fileHandle.name };
+        syncWelcomeButtons();
+        return;
+      }
+      void clearExternalFileHandle();
+    }
+
+    const draft = store.getDraft();
+    if (draft && draft.key === 'untitled') {
+      await offerDraftRecovery();
+    }
+  }
+
   window.addEventListener('beforeunload', (ev) => {
+    rememberPosition();
+    writeDraftNow();
+    persistSessionNow();
     if (hasActiveDoc && session.isDirty) {
       ev.preventDefault();
       ev.returnValue = '';
     }
+  });
+
+  window.addEventListener('pagehide', () => {
+    rememberPosition();
+    writeDraftNow();
+    persistSessionNow();
   });
 
   let wasDesktop = window.innerWidth >= MOBILE_BREAKPOINT;
@@ -1046,6 +1275,9 @@ export function createApp({ mountEl, viewers = [] }) {
   function onVisibilityChange() {
     if (document.visibilityState === 'hidden') {
       leftTab = true;
+      rememberPosition();
+      writeDraftNow();
+      persistSessionNow();
     } else if (document.visibilityState === 'visible' && leftTab) {
       leftTab = false;
       void refreshWorkspace();
@@ -1053,10 +1285,13 @@ export function createApp({ mountEl, viewers = [] }) {
   }
   document.addEventListener('visibilitychange', onVisibilityChange);
 
+  syncWelcomeButtons();
   renderChrome();
+  void bootSession();
 
   return {
     destroy() {
+      if (draftTimer !== null) clearTimeout(draftTimer);
       if (autosaveTimer !== null) clearTimeout(autosaveTimer);
       if (savedTimer !== null) clearTimeout(savedTimer);
       document.removeEventListener('visibilitychange', onVisibilityChange);

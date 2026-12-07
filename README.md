@@ -4,7 +4,7 @@ Versión web independiente, modular y sin compilación (*zero-build*) del lector
 
 Diseñada como una aplicación efímera en el navegador:
 
-- **Solo lectura local en memoria:** abre una carpeta completa o archivos `.md` / `.markdown` / `.txt` (y `.pdf` con el visor modular) directamente desde tu computadora sin subir nada a ningún servidor. Al cerrar la pestaña, los archivos no quedan guardados en ningún backend.
+- **Persistencia local en el navegador:** guarda apariencia, última carpeta/archivo abierto (vía handles locales en `IndexedDB` con File System Access API), carpeta del sidebar, modo (`preview`/`edit`), posición de lectura y borradores sin guardar en `localStorage`, sin enviar nada al servidor. Al recargar la página restaura la sesión automáticamente (o con un clic en `Reopen` si el navegador pide reconfirmar permiso).
 - **Requiere conexión a internet:** verifica conectividad activa mediante sonda HTTP (`cache: 'no-store'`), carga librerías y tipografías desde CDN y no registra Service Workers ni caché offline. Si se pierde la conexión o se abre vía `file://`, bloquea la ejecución hasta volver a estar en línea.
 - **Totalmente desacoplada de la app Android:** vive dentro de `momo_web/`. Borrar esta carpeta no afecta al proyecto Flutter y viceversa.
 
@@ -38,7 +38,8 @@ momo_web/
 │   │   └── cdn.js              # URLs fijadas de CDN y cargador lazy
 │   ├── core/
 │   │   ├── online_guard.js     # Guardia estricta de conexión a internet
-│   │   ├── storage.js          # Preferencias UI livianas + posiciones en RAM
+│   │   ├── handle_store.js     # Persistencia local de handles FS en IndexedDB
+│   │   ├── storage.js          # Preferencias, sesión, posiciones y borradores en localStorage
 │   │   ├── markdown_format.js  # Operaciones puras de formato Markdown
 │   │   ├── editor_highlight.js # Resaltado sutil de sintaxis + marcas de búsqueda
 │   │   ├── document_session.js # Estado del documento e historial Undo/Redo
