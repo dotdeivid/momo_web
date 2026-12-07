@@ -292,6 +292,9 @@ export function createApp({ mountEl, viewers = [] }) {
     onManageEntry(entry, action) {
       void manageFromSidebar(entry, action);
     },
+    onAdd(asFolder) {
+      void addToWorkspace(asFolder);
+    },
     onOpenFolder() {
       void chooseFolder();
     },
@@ -493,6 +496,31 @@ export function createApp({ mountEl, viewers = [] }) {
       preview.render(session.text, { force: true });
     }
     renderChrome();
+  }
+
+  async function addToWorkspace(asFolder) {
+    if (!workspace.hasWorkspace) return;
+    try {
+      const added = await workspace.addToWorkspace({
+        folderPath: currentFolder,
+        asFolder,
+      });
+      if (!added) return;
+      entries = workspace.listEntries();
+      renderChrome();
+      const filesLabel = added.files === 1 ? '1 file' : `${added.files} files`;
+      showToast(
+        asFolder
+          ? `Added ${added.names[0]} (${filesLabel}).`
+          : added.names.length === 1
+            ? `Added ${added.names[0]}.`
+            : `Added ${filesLabel}.`,
+      );
+    } catch {
+      showToast('Could not add everything. Check the folder and try again.');
+      entries = workspace.listEntries();
+      renderChrome();
+    }
   }
 
   async function refreshWorkspace({ notify = false } = {}) {
