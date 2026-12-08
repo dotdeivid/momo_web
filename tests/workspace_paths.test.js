@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   basename,
   buildSnippet,
+  candidateRelativePaths,
   dirname,
   extensionOf,
   filterWorkspaceEntries,
@@ -12,6 +13,7 @@ import {
   isMarkdownFile,
   normalizePath,
   resolveRelativePath,
+  uniqueTargetPath,
 } from '../src/core/workspace.js';
 
 test('path normalization and relative resolution', () => {
@@ -35,6 +37,8 @@ test('file type and hidden segment checks', () => {
   assert.equal(isMarkdownFile('slides.pdf'), false);
 
   assert.equal(isImageFile('diagram.webp'), true);
+  assert.equal(isImageFile('photo.avif'), true);
+  assert.equal(isImageFile('bitmap.bmp'), true);
   assert.equal(isImageFile('notes.md'), false);
 
   assert.equal(isHiddenSegment('.git'), true);
@@ -52,4 +56,23 @@ test('filterWorkspaceEntries and buildSnippet', () => {
 
   const snippet = buildSnippet('Before text with KaTeX formula inside a long paragraph.', 17, 5);
   assert.ok(snippet.includes('KaTeX'));
+});
+
+test('uniqueTargetPath avoids collisions by appending numeric suffix', () => {
+  const existing = new Set(['notes/doc.md', 'notes/doc (1).md', 'plain']);
+  assert.equal(uniqueTargetPath(existing, 'notes/new.md'), 'notes/new.md');
+  assert.equal(uniqueTargetPath(existing, 'notes/doc.md'), 'notes/doc (2).md');
+  assert.equal(uniqueTargetPath(existing, 'plain'), 'plain (1)');
+});
+
+test('candidateRelativePaths resolves subfolder first then workspace root fallback', () => {
+  assert.deepEqual(candidateRelativePaths('notes/unit1.md', 'assets/pic.png'), [
+    'notes/assets/pic.png',
+    'assets/pic.png',
+  ]);
+  assert.deepEqual(candidateRelativePaths('__external_1/unit1.md', './pic.png'), [
+    '__external_1/pic.png',
+    'pic.png',
+  ]);
+  assert.deepEqual(candidateRelativePaths('root.md', 'pic.png'), ['pic.png']);
 });

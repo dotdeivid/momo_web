@@ -1006,6 +1006,7 @@
   .welcome-view,
   .editor-scroll,
   .pdf-overlay,
+  .image-overlay,
   .offline-gate,
   .drop-overlay {
     display: none !important;

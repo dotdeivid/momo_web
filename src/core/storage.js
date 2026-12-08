@@ -1,6 +1,7 @@
 /**
- * Ephemeral session store + lightweight UI appearance preferences.
- * Never persists document contents, file lists or directory handles.
+ * Browser-local persistence for UI appearance, reading positions, session state,
+ * PDF color preferences and unsaved drafts.
+ * Stored strictly in the user's browser (localStorage); never uploaded to any server.
  */
 
 import { clampTextScale } from '../config/themes.js';
@@ -11,9 +12,15 @@ const KEYS = {
   style: 'momo_web_style',
   textScale: 'momo_web_text_scale',
   recentLanguages: 'momo_web_recent_languages',
+  positions: 'momo_web_positions',
+  pdfOriginal: 'momo_web_pdf_original',
+  session: 'momo_web_session',
+  draft: 'momo_web_draft',
 };
 
 const MAX_RECENT_LANGUAGES = 3;
+const MAX_POSITIONS = 200;
+const MAX_PDF_ORIGINAL = 100;
 
 function safeGet(key) {
   try {
@@ -31,10 +38,39 @@ function safeSet(key, value) {
   }
 }
 
+function safeRemove(key) {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore.
+  }
+}
+
+function safeJsonGet(key, fallback) {
+  const raw = safeGet(key);
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export function createSettingsStore() {
-  // Reading positions & PDF color toggles live strictly in memory for this tab session.
-  const positions = new Map();
-  const pdfOriginal = new Set();
+  const initialPositions = safeJsonGet(KEYS.positions, {});
+  const positions = new Map(
+    Object.entries(initialPositions).filter(
+      ([k, v]) => typeof k === 'string' && Number.isFinite(v),
+    ),
+  );
+
+  const initialPdfOriginal = safeJsonGet(KEYS.pdfOriginal, []);
+  const pdfOriginal = new Set(
+    Array.isArray(initialPdfOriginal)
+      ? initialPdfOriginal.filter((x) => typeof x === 'string')
+      : [],
+  );
 
   function loadAppearance() {
     const rawScale = Number.parseFloat(safeGet(KEYS.textScale));
@@ -56,14 +92,8 @@ export function createSettingsStore() {
   }
 
   function getRecentLanguages() {
-    const raw = safeGet(KEYS.recentLanguages);
-    if (!raw) return [];
-    try {
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
-    } catch {
-      return [];
-    }
+    const parsed = safeJsonGet(KEYS.recentLanguages, []);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
   }
 
   function addRecentLanguage(language) {
@@ -80,7 +110,14 @@ export function createSettingsStore() {
   }
 
   function setPosition(id, line) {
-    if (id) positions.set(id, line);
+    if (!id) return;
+    positions.delete(id);
+    positions.set(id, Math.max(0, Math.floor(line)));
+    while (positions.size > MAX_POSITIONS) {
+      const oldest = positions.keys().next().value;
+      positions.delete(oldest);
+    }
+    safeSet(KEYS.positions, JSON.stringify(Object.fromEntries(positions)));
   }
 
   function isPdfOriginal(id) {
@@ -89,8 +126,74 @@ export function createSettingsStore() {
 
   function setPdfOriginal(id, value) {
     if (!id) return;
-    if (value) pdfOriginal.add(id);
-    else pdfOriginal.delete(id);
+    if (value) {
+      pdfOriginal.delete(id);
+      pdfOriginal.add(id);
+      while (pdfOriginal.size > MAX_PDF_ORIGINAL) {
+        const oldest = pdfOriginal.values().next().value;
+        pdfOriginal.delete(oldest);
+      }
+    } else {
+      pdfOriginal.delete(id);
+    }
+    safeSet(KEYS.pdfOriginal, JSON.stringify(Array.from(pdfOriginal)));
+  }
+
+  function loadSession() {
+    const raw = safeJsonGet(KEYS.session, null);
+    if (!raw || typeof raw !== 'object') {
+      return {
+        lastFileId: null,
+        lastMode: 'preview',
+        currentFolder: '',
+        sidebarOpen: null,
+      };
+    }
+    return {
+      lastFileId: typeof raw.lastFileId === 'string' ? raw.lastFileId : null,
+      lastMode: raw.lastMode === 'edit' ? 'edit' : 'preview',
+      currentFolder: typeof raw.currentFolder === 'string' ? raw.currentFolder : '',
+      sidebarOpen: typeof raw.sidebarOpen === 'boolean' ? raw.sidebarOpen : null,
+    };
+  }
+
+  function saveSession(patch) {
+    const next = { ...loadSession(), ...patch };
+    safeSet(KEYS.session, JSON.stringify(next));
+  }
+
+  function clearWorkspaceSession() {
+    saveSession({
+      lastFileId: null,
+      currentFolder: '',
+    });
+  }
+
+  function getDraft() {
+    const raw = safeJsonGet(KEYS.draft, null);
+    if (!raw || typeof raw !== 'object' || typeof raw.text !== 'string') return null;
+    return {
+      key: typeof raw.key === 'string' ? raw.key : 'untitled',
+      name: typeof raw.name === 'string' ? raw.name : 'Untitled',
+      text: raw.text,
+      savedAt: Number.isFinite(raw.savedAt) ? raw.savedAt : 0,
+    };
+  }
+
+  function saveDraft({ key, name, text }) {
+    safeSet(
+      KEYS.draft,
+      JSON.stringify({
+        key: key || 'untitled',
+        name: name || 'Untitled',
+        text,
+        savedAt: Date.now(),
+      }),
+    );
+  }
+
+  function clearDraft() {
+    safeRemove(KEYS.draft);
   }
 
   function clearSessionState() {
@@ -107,6 +210,12 @@ export function createSettingsStore() {
     setPosition,
     isPdfOriginal,
     setPdfOriginal,
+    loadSession,
+    saveSession,
+    clearWorkspaceSession,
+    getDraft,
+    saveDraft,
+    clearDraft,
     clearSessionState,
   };
 }

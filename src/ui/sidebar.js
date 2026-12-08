@@ -3,7 +3,7 @@
  * file management menu (Rename / Delete) and footer actions.
  */
 
-import { filterWorkspaceEntries } from '../core/workspace.js';
+import { extensionOf, filterWorkspaceEntries, isImageFile } from '../core/workspace.js';
 import { openPopupMenu } from './dialogs.js';
 import { iconSvg } from './icons.js';
 
@@ -11,6 +11,7 @@ export function createSidebar({
   onFolderChange,
   onOpenEntry,
   onManageEntry,
+  onAdd,
   onOpenFolder,
   onOpenFile,
   onCloseFolder,
@@ -80,6 +81,25 @@ export function createSidebar({
   const footer = document.createElement('div');
   footer.className = 'sidebar-footer';
 
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'sidebar-footer-btn';
+  addBtn.textContent = 'Add to workspace';
+  addBtn.title = 'Copy files or a folder into this folder';
+  addBtn.hidden = true;
+  addBtn.addEventListener('click', () => {
+    openPopupMenu({
+      anchor: addBtn,
+      groups: [
+        [
+          { id: 'files', label: 'Files…' },
+          { id: 'folder', label: 'Folder…' },
+        ],
+      ],
+      onSelect: (id) => onAdd?.(id === 'folder'),
+    });
+  });
+
   const openFolderBtn = document.createElement('button');
   openFolderBtn.type = 'button';
   openFolderBtn.className = 'sidebar-footer-btn';
@@ -99,7 +119,7 @@ export function createSidebar({
   closeFolderBtn.hidden = true;
   closeFolderBtn.addEventListener('click', onCloseFolder);
 
-  footer.append(openFolderBtn, openFileBtn, closeFolderBtn);
+  footer.append(addBtn, openFolderBtn, openFileBtn, closeFolderBtn);
   aside.append(header, filterWrap, outsideNote, list, divider, footer);
 
   let state = {
@@ -147,7 +167,9 @@ export function createSidebar({
   });
 
   function iconForFile(name) {
-    return name.toLowerCase().endsWith('.pdf') ? 'pdf' : 'description';
+    if (extensionOf(name) === 'pdf') return 'pdf';
+    if (isImageFile(name)) return 'image';
+    return 'description';
   }
 
   function makeRow({ icon, label, detail = null, current = false, entry = null, onTap }) {
@@ -329,6 +351,7 @@ export function createSidebar({
     }
 
     outsideNote.hidden = !state.entries || !state.outsideWorkspace || Boolean(filterInput.value.trim());
+    addBtn.hidden = !state.entries || !onAdd;
     openFolderBtn.textContent = state.entries ? 'Open folder' : 'Choose folder';
     closeFolderBtn.hidden = !state.entries;
 
