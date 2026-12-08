@@ -318,6 +318,42 @@ export function confirmDelete(name) {
   });
 }
 
+export function askRecoverDraft(name) {
+  return openDialog({
+    maxWidth: 580,
+    onDismissValue: false,
+    build(card, close) {
+      const title = document.createElement('h2');
+      title.className = 'dialog-title';
+      title.style.marginBottom = '10px';
+      title.textContent = 'Recover unsaved changes?';
+
+      const body = document.createElement('p');
+      body.className = 'dialog-body';
+      body.textContent = `Momo found unsaved changes to "${name}".`;
+
+      const stack = document.createElement('div');
+      stack.className = 'dialog-stack';
+
+      const recover = document.createElement('button');
+      recover.type = 'button';
+      recover.className = 'btn-primary';
+      recover.textContent = 'Recover';
+      recover.addEventListener('click', () => close(true));
+
+      const discard = document.createElement('button');
+      discard.type = 'button';
+      discard.className = 'btn-text';
+      discard.textContent = 'Discard';
+      discard.addEventListener('click', () => close(false));
+
+      stack.append(recover, discard);
+      card.append(title, body, stack);
+      recover.focus();
+    },
+  });
+}
+
 export function showThemeDialog({ current, onPreview }) {
   return openDialog({
     maxWidth: 900,
