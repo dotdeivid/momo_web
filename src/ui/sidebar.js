@@ -14,7 +14,6 @@ export function createSidebar({
   onAdd,
   onOpenFolder,
   onOpenFile,
-  onCloseFolder,
   onRefresh,
   searchContent,
 }) {
@@ -112,14 +111,7 @@ export function createSidebar({
   openFileBtn.textContent = 'Open file';
   openFileBtn.addEventListener('click', onOpenFile);
 
-  const closeFolderBtn = document.createElement('button');
-  closeFolderBtn.type = 'button';
-  closeFolderBtn.className = 'sidebar-footer-btn';
-  closeFolderBtn.textContent = 'Close folder';
-  closeFolderBtn.hidden = true;
-  closeFolderBtn.addEventListener('click', onCloseFolder);
-
-  footer.append(addBtn, openFolderBtn, openFileBtn, closeFolderBtn);
+  footer.append(addBtn, openFolderBtn, openFileBtn);
   aside.append(header, filterWrap, outsideNote, list, divider, footer);
 
   let state = {
@@ -353,7 +345,6 @@ export function createSidebar({
     outsideNote.hidden = !state.entries || !state.outsideWorkspace || Boolean(filterInput.value.trim());
     addBtn.hidden = !state.entries || !onAdd;
     openFolderBtn.textContent = state.entries ? 'Open folder' : 'Choose folder';
-    closeFolderBtn.hidden = !state.entries;
 
     aside.classList.toggle('collapsed', !state.open);
     scrim.classList.toggle('open', Boolean(state.open));

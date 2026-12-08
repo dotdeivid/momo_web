@@ -115,21 +115,27 @@ export function createTopBar({
 
   let lastState = {
     hasDoc: false,
-    hasFolder: false,
     previewing: true,
   };
 
   menuBtn.addEventListener('click', () => {
-    const { hasDoc, hasFolder, previewing } = lastState;
+    const { hasDoc, previewing } = lastState;
     openPopupMenu({
       anchor: menuBtn,
       alignRight: true,
       groups: [
         [
           { id: 'new', label: 'New' },
-          { id: 'open_file', label: 'Open file' },
-          { id: 'open_folder', label: 'Open folder' },
-          { id: 'close_folder', label: 'Close folder', disabled: !hasFolder },
+          {
+            id: 'open',
+            label: 'Open',
+            submenu: [
+              [
+                { id: 'open_file', label: 'File' },
+                { id: 'open_folder', label: 'Folder' },
+              ],
+            ],
+          },
         ],
         [
           { id: 'save_as', label: 'Save as', disabled: !hasDoc },
@@ -163,7 +169,6 @@ export function createTopBar({
 
   function update({
     hasDoc,
-    hasFolder,
     hasHistory,
     fileName,
     dirty,
@@ -175,7 +180,7 @@ export function createTopBar({
     previewing,
     hidden,
   }) {
-    lastState = { hasDoc, hasFolder, previewing };
+    lastState = { hasDoc, previewing };
     wrap.classList.toggle('hidden', Boolean(hidden));
     backBtn.hidden = !hasHistory;
     fileNameEl.textContent = hasDoc ? fileName : 'Momo';

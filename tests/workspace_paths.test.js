@@ -5,6 +5,7 @@ import {
   basename,
   buildSnippet,
   candidateRelativePaths,
+  createWorkspace,
   dirname,
   extensionOf,
   filterWorkspaceEntries,
@@ -75,4 +76,50 @@ test('candidateRelativePaths resolves subfolder first then workspace root fallba
     'pic.png',
   ]);
   assert.deepEqual(candidateRelativePaths('root.md', 'pic.png'), ['pic.png']);
+});
+
+test('workspace snapshots export and restore folder and external files without handles', async () => {
+  const ws = createWorkspace();
+  const folderRes = ws.restoreFolderFromSnapshot({
+    name: 'Notes',
+    items: [
+      {
+        id: 'sub/intro.md',
+        name: 'intro.md',
+        folder: 'sub',
+        ext: '.md',
+        type: 'text/markdown',
+        lastModified: 1000,
+        blob: new Blob(['# Intro\nHello Android'], { type: 'text/markdown' }),
+      },
+    ],
+  });
+  assert.equal(folderRes, 'restored');
+  assert.equal(ws.workspaceName, 'Notes');
+  assert.equal(ws.listEntries().length, 1);
+
+  const exported = await ws.exportSnapshot();
+  assert.equal(exported.name, 'Notes');
+  assert.equal(exported.items.length, 1);
+  assert.equal(exported.items[0].id, 'sub/intro.md');
+
+  const ws2 = createWorkspace();
+  assert.equal(ws2.restoreFolderFromSnapshot(exported), 'restored');
+  const doc = await ws2.readDocument('sub/intro.md');
+  assert.equal(doc.text, '# Intro\nHello Android');
+  assert.equal(doc.readOnly, true);
+
+  const extRes = await ws2.restoreFileFromSnapshot({
+    name: 'loose.md',
+    type: 'text/markdown',
+    lastModified: 2000,
+    blob: new Blob(['# Loose'], { type: 'text/markdown' }),
+  });
+  assert.equal(extRes.status, 'restored');
+  assert.equal(extRes.doc.text, '# Loose');
+  assert.equal(extRes.doc.inWorkspace, false);
+
+  const extExported = await ws2.exportExternalSnapshot(extRes.doc.id);
+  assert.equal(extExported.name, 'loose.md');
+  assert.equal(await extExported.blob.text(), '# Loose');
 });
