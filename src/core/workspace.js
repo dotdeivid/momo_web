@@ -831,32 +831,31 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
   const MAX_SNAPSHOT_FILE_BYTES = 25 * 1024 * 1024;
   const MAX_SNAPSHOT_TOTAL_BYTES = 100 * 1024 * 1024;
 
-  async function toStoredBlob(item) {
+  async function toStoredBytes(item) {
     const file = await getFileObject(item);
     if (file.size > MAX_SNAPSHOT_FILE_BYTES) return null;
     const buffer = await file.arrayBuffer();
-    const type = file.type || 'application/octet-stream';
-    const blob = typeof Blob === 'function' ? new Blob([buffer], { type }) : buffer;
+    const bytes = new Uint8Array(buffer);
     return {
       name: item.name,
       type: file.type || '',
       lastModified: file.lastModified || 0,
-      size: buffer.byteLength,
-      blob,
+      size: bytes.byteLength,
+      bytes,
     };
   }
 
   function reconstructFile(entry) {
     const type = entry.type || '';
     const lastModified = entry.lastModified || 0;
-    if (typeof File === 'function' && entry.blob instanceof Blob) {
-      return new File([entry.blob], entry.name, { type, lastModified });
+    const payload = entry.bytes || entry.blob;
+    if (typeof File === 'function') {
+      return new File([payload], entry.name, { type, lastModified });
     }
-    if (typeof Blob === 'function' && !(entry.blob instanceof Blob)) {
-      const blob = new Blob([entry.blob], { type });
-      return typeof File === 'function' ? new File([blob], entry.name, { type, lastModified }) : blob;
+    if (typeof Blob === 'function') {
+      return payload instanceof Blob ? payload : new Blob([payload], { type });
     }
-    return entry.blob;
+    return payload;
   }
 
   async function exportSnapshot() {
@@ -866,7 +865,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     for (const item of files.values()) {
       if (!item.inWorkspace) continue;
       try {
-        const stored = await toStoredBlob(item);
+        const stored = await toStoredBytes(item);
         if (!stored) continue;
         if (totalBytes + stored.size > MAX_SNAPSHOT_TOTAL_BYTES) break;
         totalBytes += stored.size;
@@ -877,7 +876,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
           ext: item.ext,
           type: stored.type,
           lastModified: stored.lastModified,
-          blob: stored.blob,
+          bytes: stored.bytes,
         });
       } catch {
         // Skip unreadable entries.
@@ -894,7 +893,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     workspaceName = snapshot.name;
     rootHandle = null;
     for (const entry of snapshot.items) {
-      if (!entry || !entry.id || !entry.name || !entry.blob) continue;
+      if (!entry || !entry.id || !entry.name || (!entry.bytes && !entry.blob)) continue;
       const file = reconstructFile(entry);
       files.set(entry.id, {
         id: entry.id,
@@ -913,13 +912,13 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     const item = id ? files.get(id) : null;
     if (!item || item.inWorkspace) return null;
     try {
-      const stored = await toStoredBlob(item);
+      const stored = await toStoredBytes(item);
       if (!stored) return null;
       return {
         name: stored.name,
         type: stored.type,
         lastModified: stored.lastModified,
-        blob: stored.blob,
+        bytes: stored.bytes,
       };
     } catch {
       return null;
@@ -927,7 +926,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
   }
 
   async function restoreFileFromSnapshot(snapshot) {
-    if (!snapshot || !snapshot.name || !snapshot.blob) return { status: 'empty' };
+    if (!snapshot || !snapshot.name || (!snapshot.bytes && !snapshot.blob)) return { status: 'empty' };
     try {
       const file = reconstructFile(snapshot);
       const id = `__external_${++syntheticSeq}/${snapshot.name}`;

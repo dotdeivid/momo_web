@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  addRecentEntry,
+  loadExternalFileSnapshot,
+  loadRecentSnapshot,
+  loadRecents,
+  loadWorkspaceSnapshot,
+  saveExternalFileSnapshot,
+  saveWorkspaceSnapshot,
+} from '../src/core/handle_store.js';
+import {
   basename,
   buildSnippet,
   candidateRelativePaths,
@@ -121,5 +130,50 @@ test('workspace snapshots export and restore folder and external files without h
 
   const extExported = await ws2.exportExternalSnapshot(extRes.doc.id);
   assert.equal(extExported.name, 'loose.md');
-  assert.equal(await extExported.blob.text(), '# Loose');
+  assert.equal(new TextDecoder().decode(extExported.bytes), '# Loose');
+});
+
+test('handle_store falls back to localStorage for snapshots and recents when IndexedDB is unavailable', async () => {
+  const map = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+  };
+  const bytes = new TextEncoder().encode('# Android Test');
+  await saveWorkspaceSnapshot({
+    name: 'AndroidProj',
+    items: [
+      {
+        id: 'readme.md',
+        name: 'readme.md',
+        folder: '',
+        ext: '.md',
+        type: 'text/markdown',
+        lastModified: 123,
+        bytes,
+      },
+    ],
+  });
+  const loadedWs = await loadWorkspaceSnapshot();
+  assert.equal(loadedWs.name, 'AndroidProj');
+  assert.equal(new TextDecoder().decode(loadedWs.items[0].bytes), '# Android Test');
+
+  await addRecentEntry({ kind: 'folder', name: 'AndroidProj', snapshot: loadedWs });
+  const recents = await loadRecents();
+  assert.equal(recents.length, 1);
+  assert.equal(recents[0].name, 'AndroidProj');
+  const recentSnap = await loadRecentSnapshot(recents[0].id);
+  assert.equal(recentSnap.name, 'AndroidProj');
+
+  await saveExternalFileSnapshot({
+    name: 'note.md',
+    type: 'text/markdown',
+    lastModified: 456,
+    bytes,
+  });
+  const loadedExt = await loadExternalFileSnapshot();
+  assert.equal(loadedExt.name, 'note.md');
+  assert.equal(new TextDecoder().decode(loadedExt.bytes), '# Android Test');
+  delete globalThis.localStorage;
 });
