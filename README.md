@@ -16,7 +16,7 @@ Diseñada como una aplicación efímera en el navegador:
 - **Editor de Markdown crudo:** barra de formato (H1–H6, negrita, cursiva, código en línea, bloque de código con últimos 3 lenguajes, enlace, imagen, tarea), continuación automática de listas al pulsar `Enter`, historial `Undo`/`Redo`, resaltado sutil de sintaxis, guardado directo en carpeta (cuando el navegador otorga permiso via File System Access API) o descarga con `Save as`, y atajos de teclado (`Ctrl/Cmd + S, B, I, K, F, P, Z, Y, 0..6`).
 - **Workspace local:** árbol de carpetas en barra lateral con refresco automático al volver a la pestaña y botón manual (File System Access API), filtro instantáneo por nombre y búsqueda por contenido (`>= 3` caracteres), renombrar/borrar archivos (cuando hay permiso de escritura), enlaces relativos entre `.md` con historial `Back`, imágenes relativas locales y Drag & Drop de carpetas o archivos.
 - **Apariencia Momo:** 4 paletas (`Paper`, `Graphite`, `Beige`, `Dark`), 3 estilos de página (`Quiet Page`, `Reading Desk`, `Typewriter`), 5 fuentes (`System`, `Nunito`, `Noto Serif`, `Lato`, `Oxanium`), tamaño de texto (`80 %`–`160 %` desde `Theme`, independiente del zoom nativo del navegador) e impresión `Print/PDF` con márgenes de hoja.
-- **Módulo opcional desacoplado de PDF:** abre archivos `.pdf` de la carpeta importada dentro de Momo con zoom, indicador de página en cápsula de alto contraste, descarga y paletas Momo (`Original colors` / `Momo colors`).
+- **Módulos opcionales desacoplados (PDF e Imágenes):** abre archivos `.pdf` y `.png`/`.jpg`/`.gif`/`.webp`/`.bmp`/`.svg`/`.avif` de la carpeta importada dentro de Momo con zoom, descarga y paletas Momo (`Original colors` / `Momo colors` en PDF).
 
 ---
 
@@ -48,6 +48,7 @@ momo_web/
 │   │   └── laser_pointer.js    # Puntero láser SVG en modo lectura (mouse + stylus)
 │   ├── features/
 │   │   ├── document_viewer.js  # Contrato desacoplado para visores no-Markdown
+│   │   ├── image_viewer/       # Módulo opcional de imágenes (borrable sin tocar el núcleo)
 │   │   └── pdf_viewer/         # Módulo opcional de PDF (borrable sin tocar el núcleo)
 │   └── ui/
 │       ├── app.js              # Coordinador principal

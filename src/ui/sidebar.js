@@ -3,7 +3,7 @@
  * file management menu (Rename / Delete) and footer actions.
  */
 
-import { filterWorkspaceEntries } from '../core/workspace.js';
+import { extensionOf, filterWorkspaceEntries, isImageFile } from '../core/workspace.js';
 import { openPopupMenu } from './dialogs.js';
 import { iconSvg } from './icons.js';
 
@@ -147,7 +147,9 @@ export function createSidebar({
   });
 
   function iconForFile(name) {
-    return name.toLowerCase().endsWith('.pdf') ? 'pdf' : 'description';
+    if (extensionOf(name) === 'pdf') return 'pdf';
+    if (isImageFile(name)) return 'image';
+    return 'description';
   }
 
   function makeRow({ icon, label, detail = null, current = false, entry = null, onTap }) {
