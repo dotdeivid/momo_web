@@ -1,13 +1,16 @@
 /**
  * Persists File System Access API handles (FileSystemDirectoryHandle / FileSystemFileHandle)
- * in IndexedDB so the browser can restore the user's local workspace across page reloads.
- * Handles are local OS references; no file contents leave the browser.
+ * and fallback file/workspace snapshots in IndexedDB so the browser can restore the user's
+ * local workspace across page reloads (including on Android/mobile browsers without FS Access API).
+ * Handles and snapshots stay strictly in the user's browser; no file contents leave the device.
  */
 
 const DB_NAME = 'momo_web_handles';
 const STORE_NAME = 'handles';
 const WORKSPACE_KEY = 'workspace_dir';
 const EXTERNAL_FILE_KEY = 'external_file';
+const WORKSPACE_SNAPSHOT_KEY = 'workspace_snapshot';
+const EXTERNAL_SNAPSHOT_KEY = 'external_snapshot';
 
 function openDb() {
   return new Promise((resolve, reject) => {
@@ -95,4 +98,28 @@ export function loadExternalFileHandle() {
 
 export function clearExternalFileHandle() {
   return deleteHandle(EXTERNAL_FILE_KEY);
+}
+
+export function saveWorkspaceSnapshot(snapshot) {
+  return snapshot ? putHandle(WORKSPACE_SNAPSHOT_KEY, snapshot) : clearWorkspaceSnapshot();
+}
+
+export function loadWorkspaceSnapshot() {
+  return getHandle(WORKSPACE_SNAPSHOT_KEY);
+}
+
+export function clearWorkspaceSnapshot() {
+  return deleteHandle(WORKSPACE_SNAPSHOT_KEY);
+}
+
+export function saveExternalFileSnapshot(snapshot) {
+  return snapshot ? putHandle(EXTERNAL_SNAPSHOT_KEY, snapshot) : clearExternalFileSnapshot();
+}
+
+export function loadExternalFileSnapshot() {
+  return getHandle(EXTERNAL_SNAPSHOT_KEY);
+}
+
+export function clearExternalFileSnapshot() {
+  return deleteHandle(EXTERNAL_SNAPSHOT_KEY);
 }
