@@ -71,6 +71,7 @@ export function createApp({ mountEl, viewers = [] }) {
 
   const savedSession = store.loadSession();
 
+  let booting = true;
   let hasActiveDoc = false;
   let sidebarOpen =
     savedSession.sidebarOpen !== null
@@ -430,7 +431,7 @@ export function createApp({ mountEl, viewers = [] }) {
     const editing = hasActiveDoc && !previewing;
     const hasWorkspace = workspace.hasWorkspace;
 
-    welcomeView.hidden = hasActiveDoc;
+    welcomeView.hidden = booting || hasActiveDoc;
     editorView.el.hidden = !editing;
     previewScroll.hidden = !(hasActiveDoc && previewing);
     sidebar.el.hidden = !hasWorkspace;
@@ -1536,7 +1537,10 @@ export function createApp({ mountEl, viewers = [] }) {
 
   renderWelcomeRecents();
   renderChrome();
-  void bootSession();
+  void bootSession().finally(() => {
+    booting = false;
+    renderChrome();
+  });
 
   return {
     destroy() {
