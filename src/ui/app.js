@@ -147,7 +147,7 @@ export function createApp({ mountEl, viewers = [] }) {
         <button type="button" class="btn-primary" data-welcome="open">Open folder or file</button>
         <button type="button" class="btn-text" data-welcome="new">New document</button>
       </div>
-      <div class="welcome-recents" hidden>
+      <div class="welcome-recents">
         <h2 class="welcome-recents-title">Recents</h2>
         <div class="welcome-recents-list"></div>
       </div>
@@ -384,10 +384,12 @@ export function createApp({ mountEl, viewers = [] }) {
     if (!recentsWrap || !recentsList) return;
     recentsList.textContent = '';
     if (!recentEntries.length) {
-      recentsWrap.hidden = true;
+      const emptyEl = document.createElement('p');
+      emptyEl.className = 'welcome-recents-empty';
+      emptyEl.textContent = 'No recent workspaces yet.';
+      recentsList.appendChild(emptyEl);
       return;
     }
-    recentsWrap.hidden = false;
     for (const item of recentEntries) {
       const btn = document.createElement('button');
       btn.type = 'button';

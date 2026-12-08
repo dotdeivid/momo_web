@@ -628,6 +628,13 @@
   gap: 4px;
 }
 
+.welcome-recents-empty {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--muted);
+}
+
 .welcome-recent-item {
   width: 100%;
   padding: 9px 12px;
