@@ -13,6 +13,7 @@ import {
   isMarkdownFile,
   normalizePath,
   resolveRelativePath,
+  uniqueTargetPath,
 } from '../src/core/workspace.js';
 
 test('path normalization and relative resolution', () => {
@@ -55,6 +56,13 @@ test('filterWorkspaceEntries and buildSnippet', () => {
 
   const snippet = buildSnippet('Before text with KaTeX formula inside a long paragraph.', 17, 5);
   assert.ok(snippet.includes('KaTeX'));
+});
+
+test('uniqueTargetPath avoids collisions by appending numeric suffix', () => {
+  const existing = new Set(['notes/doc.md', 'notes/doc (1).md', 'plain']);
+  assert.equal(uniqueTargetPath(existing, 'notes/new.md'), 'notes/new.md');
+  assert.equal(uniqueTargetPath(existing, 'notes/doc.md'), 'notes/doc (2).md');
+  assert.equal(uniqueTargetPath(existing, 'plain'), 'plain (1)');
 });
 
 test('candidateRelativePaths resolves subfolder first then workspace root fallback', () => {

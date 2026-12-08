@@ -93,6 +93,22 @@ export function candidateRelativePaths(baseFilePath, relativePath) {
   return out;
 }
 
+export function uniqueTargetPath(existingIds, targetPath) {
+  const norm = normalizePath(targetPath);
+  if (!norm || !existingIds.has(norm)) return norm;
+  const dir = dirname(norm);
+  const name = basename(norm);
+  const dot = name.lastIndexOf('.');
+  const stem = dot <= 0 ? name : name.slice(0, dot);
+  const ext = dot <= 0 ? '' : name.slice(dot);
+  for (let i = 1; i < 10000; i++) {
+    const candidateName = `${stem} (${i})${ext}`;
+    const candidate = dir ? `${dir}/${candidateName}` : candidateName;
+    if (!existingIds.has(candidate)) return candidate;
+  }
+  return norm;
+}
+
 export function filterWorkspaceEntries(entries, query) {
   const q = String(query || '').trim().toLowerCase();
   if (!q) return entries;
@@ -552,6 +568,103 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     files.delete(id);
   }
 
+  async function addToWorkspace({ folderPath = '', asFolder = false } = {}) {
+    if (!workspaceName) throw new Error('No open workspace');
+
+    let sourceName = null;
+    const collected = [];
+
+    if (asFolder) {
+      if (typeof window.showDirectoryPicker === 'function') {
+        try {
+          const dir = await window.showDirectoryPicker({ mode: 'read' });
+          sourceName = dir.name;
+          await readHandleTree(dir, '', collected);
+        } catch (err) {
+          if (err && err.name === 'AbortError') return null;
+        }
+      }
+      if (!sourceName) {
+        const picked = await pickViaInput({ directory: true });
+        if (!picked.length) return null;
+        const firstRel = picked[0].webkitRelativePath || picked[0].name;
+        sourceName = firstRel.includes('/') ? firstRel.split('/')[0] : 'Folder';
+        for (const file of picked) {
+          const rel = file.webkitRelativePath || file.name;
+          const parts = rel.split('/');
+          const stripped = parts.length > 1 ? parts.slice(1).join('/') : rel;
+          if (stripped.split('/').some(isHiddenSegment)) continue;
+          collected.push({ path: stripped, name: file.name, handle: null, file });
+        }
+      }
+    } else {
+      let pickedFiles = [];
+      if (typeof window.showOpenFilePicker === 'function') {
+        try {
+          const handles = await window.showOpenFilePicker({ multiple: true });
+          for (const h of handles) {
+            pickedFiles.push(await h.getFile());
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') return null;
+        }
+      }
+      if (!pickedFiles.length) {
+        pickedFiles = await pickViaInput({ multiple: true });
+        if (!pickedFiles.length) return null;
+      }
+      for (const file of pickedFiles) {
+        collected.push({ path: file.name, name: file.name, handle: null, file });
+      }
+    }
+
+    const valid = collected.filter(
+      (item) => isListedDoc(item.name) || isImageFile(item.name),
+    );
+    const baseDir = normalizePath(folderPath);
+    const targetPrefix = asFolder
+      ? baseDir
+        ? `${baseDir}/${sourceName}`
+        : sourceName
+      : baseDir;
+
+    const writable = rootHandle ? await ensureWritableHandle(rootHandle) : false;
+    let addedCount = 0;
+    const addedNames = [];
+
+    for (const item of valid) {
+      const rawTarget = targetPrefix ? `${targetPrefix}/${item.path}` : item.path;
+      const targetPath = uniqueTargetPath(files, rawTarget);
+      const file = await getFileObject(item);
+      let nextHandle = null;
+
+      if (writable) {
+        const parentDir = await getDirectoryHandleForPath(rootHandle, dirname(targetPath), true);
+        nextHandle = await parentDir.getFileHandle(basename(targetPath), { create: true });
+        const stream = await nextHandle.createWritable();
+        await stream.write(await file.arrayBuffer());
+        await stream.close();
+      }
+
+      files.set(targetPath, {
+        id: targetPath,
+        name: basename(targetPath),
+        folder: dirname(targetPath),
+        ext: extensionOf(targetPath),
+        inWorkspace: true,
+        handle: nextHandle,
+        file: nextHandle ? null : file,
+      });
+      addedCount++;
+      if (!asFolder) addedNames.push(basename(targetPath));
+    }
+
+    return {
+      files: addedCount,
+      names: asFolder ? [sourceName] : addedNames,
+    };
+  }
+
   async function importImage(currentDocId) {
     const [imgFile] = await pickViaInput({ accept: 'image/*' });
     if (!imgFile) return null;
@@ -677,6 +790,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     saveAsFile,
     renameDocument,
     deleteDocument,
+    addToWorkspace,
     importImage,
     resolveImageUrl,
     resolveMarkdownLink,
