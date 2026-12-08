@@ -276,6 +276,7 @@ export function createApp({ mountEl, viewers = [] }) {
     onMenuAction(action) {
       void handleMenuAction(action);
     },
+    getRecents: () => recentEntries,
   });
 
   const formatHandlers = {
@@ -334,6 +335,10 @@ export function createApp({ mountEl, viewers = [] }) {
     onOpenFile() {
       void openSingleFile();
     },
+    onOpenRecent(id) {
+      void openRecent(id);
+    },
+    getRecents: () => recentEntries,
     onRefresh() {
       void refreshWorkspace({ notify: true });
     },
@@ -1105,6 +1110,10 @@ export function createApp({ mountEl, viewers = [] }) {
 
   async function handleMenuAction(action) {
     barsHidden = false;
+    if (typeof action === 'string' && action.startsWith('recent:')) {
+      await openRecent(action.slice('recent:'.length));
+      return;
+    }
     switch (action) {
       case 'new':
         await startNewDocument();
@@ -1288,6 +1297,7 @@ export function createApp({ mountEl, viewers = [] }) {
   async function openRecent(id) {
     const item = recentEntries.find((entry) => entry && entry.id === id);
     if (!item) return;
+    if (!(await confirmDiscard())) return;
     if (item.kind === 'folder') {
       if (item.handle) {
         const status = await workspace.restoreFolderFromHandle(item.handle, { request: true });
@@ -1296,6 +1306,10 @@ export function createApp({ mountEl, viewers = [] }) {
           await clearExternalFileSnapshot();
           await persistWorkspaceStorage();
           await restoreRestoredWorkspace();
+          if (window.innerWidth < MOBILE_BREAKPOINT) {
+            sidebarOpen = false;
+            renderChrome();
+          }
           return;
         }
         recentEntries = await removeRecentEntry(id);
@@ -1310,6 +1324,10 @@ export function createApp({ mountEl, viewers = [] }) {
           await clearExternalFileSnapshot();
           await persistWorkspaceStorage();
           await restoreRestoredWorkspace();
+          if (window.innerWidth < MOBILE_BREAKPOINT) {
+            sidebarOpen = false;
+            renderChrome();
+          }
           return;
         }
       }
@@ -1323,6 +1341,10 @@ export function createApp({ mountEl, viewers = [] }) {
           await persistExternalStorage(res.doc.id);
           history.length = 0;
           await loadDocument(res.doc, { initialMode: savedSession.lastMode });
+          if (window.innerWidth < MOBILE_BREAKPOINT) {
+            sidebarOpen = false;
+            renderChrome();
+          }
           await offerDraftRecovery();
           return;
         }
@@ -1337,6 +1359,10 @@ export function createApp({ mountEl, viewers = [] }) {
           await persistExternalStorage(res.doc.id);
           history.length = 0;
           await loadDocument(res.doc, { initialMode: savedSession.lastMode });
+          if (window.innerWidth < MOBILE_BREAKPOINT) {
+            sidebarOpen = false;
+            renderChrome();
+          }
           await offerDraftRecovery();
           return;
         }

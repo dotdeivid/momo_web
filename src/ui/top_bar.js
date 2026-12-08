@@ -15,6 +15,7 @@ export function createTopBar({
   onSearch,
   onToggleMode,
   onMenuAction,
+  getRecents,
 }) {
   const wrap = document.createElement('div');
   wrap.className = 'collapsible-bar';
@@ -120,6 +121,18 @@ export function createTopBar({
 
   menuBtn.addEventListener('click', () => {
     const { hasDoc, previewing } = lastState;
+    const recents = getRecents?.() || [];
+    const openSubmenu = [
+      { id: 'open_file', label: 'File' },
+      { id: 'open_folder', label: 'Folder' },
+    ];
+    if (recents.length > 0) {
+      openSubmenu.push({
+        id: 'recents',
+        label: 'Recents',
+        submenu: [recents.map((r) => ({ id: `recent:${r.id}`, label: r.name }))],
+      });
+    }
     openPopupMenu({
       anchor: menuBtn,
       alignRight: true,
@@ -129,12 +142,7 @@ export function createTopBar({
           {
             id: 'open',
             label: 'Open',
-            submenu: [
-              [
-                { id: 'open_file', label: 'File' },
-                { id: 'open_folder', label: 'Folder' },
-              ],
-            ],
+            submenu: [openSubmenu],
           },
         ],
         [

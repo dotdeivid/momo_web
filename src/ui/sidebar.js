@@ -14,6 +14,8 @@ export function createSidebar({
   onAdd,
   onOpenFolder,
   onOpenFile,
+  onOpenRecent,
+  getRecents,
   onRefresh,
   searchContent,
 }) {
@@ -99,19 +101,35 @@ export function createSidebar({
     });
   });
 
-  const openFolderBtn = document.createElement('button');
-  openFolderBtn.type = 'button';
-  openFolderBtn.className = 'sidebar-footer-btn';
-  openFolderBtn.textContent = 'Choose folder';
-  openFolderBtn.addEventListener('click', onOpenFolder);
+  const openBtn = document.createElement('button');
+  openBtn.type = 'button';
+  openBtn.className = 'sidebar-footer-btn';
+  openBtn.textContent = 'Open';
+  openBtn.addEventListener('click', () => {
+    const recents = getRecents?.() || [];
+    const items = [
+      { id: 'file', label: 'File…' },
+      { id: 'folder', label: 'Folder…' },
+    ];
+    if (recents.length > 0) {
+      items.push({
+        id: 'recents',
+        label: 'Recents',
+        submenu: [recents.map((r) => ({ id: `recent:${r.id}`, label: r.name }))],
+      });
+    }
+    openPopupMenu({
+      anchor: openBtn,
+      groups: [items],
+      onSelect: (id) => {
+        if (id === 'file') onOpenFile?.();
+        else if (id === 'folder') onOpenFolder?.();
+        else if (id.startsWith('recent:')) onOpenRecent?.(id.slice('recent:'.length));
+      },
+    });
+  });
 
-  const openFileBtn = document.createElement('button');
-  openFileBtn.type = 'button';
-  openFileBtn.className = 'sidebar-footer-btn';
-  openFileBtn.textContent = 'Open file';
-  openFileBtn.addEventListener('click', onOpenFile);
-
-  footer.append(addBtn, openFolderBtn, openFileBtn);
+  footer.append(addBtn, openBtn);
   aside.append(header, filterWrap, outsideNote, list, divider, footer);
 
   let state = {
@@ -344,7 +362,6 @@ export function createSidebar({
 
     outsideNote.hidden = !state.entries || !state.outsideWorkspace || Boolean(filterInput.value.trim());
     addBtn.hidden = !state.entries || !onAdd;
-    openFolderBtn.textContent = state.entries ? 'Open folder' : 'Choose folder';
 
     aside.classList.toggle('collapsed', !state.open);
     scrim.classList.toggle('open', Boolean(state.open));
