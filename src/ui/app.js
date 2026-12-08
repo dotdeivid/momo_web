@@ -6,14 +6,17 @@
 import { appearanceCssVars, clampTextScale, fontById, styleById, themeById } from '../config/themes.js';
 import { createDocumentSession } from '../core/document_session.js';
 import {
+  addRecentEntry,
   clearExternalFileHandle,
   clearExternalFileSnapshot,
   clearWorkspaceHandle,
   clearWorkspaceSnapshot,
   loadExternalFileHandle,
   loadExternalFileSnapshot,
+  loadRecents,
   loadWorkspaceHandle,
   loadWorkspaceSnapshot,
+  removeRecentEntry,
   saveExternalFileHandle,
   saveExternalFileSnapshot,
   saveWorkspaceHandle,
@@ -72,7 +75,7 @@ export function createApp({ mountEl, viewers = [] }) {
       : window.innerWidth >= MOBILE_BREAKPOINT;
   let currentFolder = savedSession.currentFolder || '';
   let entries = null;
-  let pendingReopen = null; // { kind: 'folder' | 'file', handle, name }
+  let recentEntries = [];
   let findOpen = false;
   let laserOn = false;
   let barsHidden = false;
@@ -138,8 +141,11 @@ export function createApp({ mountEl, viewers = [] }) {
     <div class="welcome-inner">
       <h1 class="welcome-title">Momo</h1>
       <p class="welcome-sub">A quiet Markdown reader and editor in your browser. Open a local folder or file to read with KaTeX math, Mermaid diagrams and VS Code styling.</p>
+      <div class="welcome-recents" hidden>
+        <h2 class="welcome-recents-title">Recents</h2>
+        <div class="welcome-recents-list"></div>
+      </div>
       <div class="welcome-actions">
-        <button type="button" class="btn-primary" data-welcome="reopen" hidden></button>
         <button type="button" class="btn-primary" data-welcome="folder">Open folder</button>
         <button type="button" class="btn-text" data-welcome="file">Open file</button>
         <button type="button" class="btn-text" data-welcome="new">New document</button>
@@ -340,27 +346,47 @@ export function createApp({ mountEl, viewers = [] }) {
   });
 
   welcomeView.addEventListener('click', (ev) => {
+    const recentBtn = ev.target.closest('[data-recent-id]');
+    if (recentBtn) {
+      void openRecent(recentBtn.getAttribute('data-recent-id'));
+      return;
+    }
     const btn = ev.target.closest('[data-welcome]');
     if (!btn) return;
     const action = btn.getAttribute('data-welcome');
-    if (action === 'reopen') void reopenPending();
-    else if (action === 'folder') void chooseFolder();
+    if (action === 'folder') void chooseFolder();
     else if (action === 'file') void openSingleFile();
     else if (action === 'new') void startNewDocument();
   });
 
-  const reopenBtn = welcomeView.querySelector('[data-welcome="reopen"]');
-  const welcomeFolderBtn = welcomeView.querySelector('[data-welcome="folder"]');
+  const recentsWrap = welcomeView.querySelector('.welcome-recents');
+  const recentsList = welcomeView.querySelector('.welcome-recents-list');
 
-  function syncWelcomeButtons() {
-    if (!reopenBtn || !welcomeFolderBtn) return;
-    if (pendingReopen) {
-      reopenBtn.hidden = false;
-      reopenBtn.textContent = `Reopen "${pendingReopen.name}"`;
-      welcomeFolderBtn.className = 'btn-text';
-    } else {
-      reopenBtn.hidden = true;
-      welcomeFolderBtn.className = 'btn-primary';
+  function renderWelcomeRecents() {
+    if (!recentsWrap || !recentsList) return;
+    recentsList.textContent = '';
+    if (!recentEntries.length) {
+      recentsWrap.hidden = true;
+      return;
+    }
+    recentsWrap.hidden = false;
+    for (const item of recentEntries) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'welcome-recent-item';
+      btn.setAttribute('data-recent-id', item.id);
+      btn.innerHTML = iconSvg(item.kind === 'folder' ? 'folder' : 'description', 16);
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'welcome-recent-name';
+      nameEl.textContent = item.name;
+
+      const kindEl = document.createElement('span');
+      kindEl.className = 'welcome-recent-kind';
+      kindEl.textContent = item.kind === 'folder' ? 'Folder' : 'File';
+
+      btn.append(nameEl, kindEl);
+      recentsList.appendChild(btn);
     }
   }
 
@@ -589,6 +615,12 @@ export function createApp({ mountEl, viewers = [] }) {
     const rootHandle = workspace.getRootHandle();
     if (rootHandle) {
       await Promise.all([saveWorkspaceHandle(rootHandle), clearWorkspaceSnapshot()]);
+      recentEntries = await addRecentEntry({
+        kind: 'folder',
+        name: workspace.workspaceName || rootHandle.name,
+        handle: rootHandle,
+      });
+      renderWelcomeRecents();
       return;
     }
     await clearWorkspaceHandle();
@@ -597,25 +629,45 @@ export function createApp({ mountEl, viewers = [] }) {
       return;
     }
     const snapshot = await workspace.exportSnapshot();
-    if (snapshot) await saveWorkspaceSnapshot(snapshot);
+    if (snapshot) {
+      await saveWorkspaceSnapshot(snapshot);
+      recentEntries = await addRecentEntry({
+        kind: 'folder',
+        name: workspace.workspaceName || snapshot.name,
+        snapshot,
+      });
+      renderWelcomeRecents();
+    }
   }
 
   async function persistExternalStorage(fileId) {
     const handle = workspace.getExternalHandle(fileId);
     if (handle) {
       await Promise.all([saveExternalFileHandle(handle), clearExternalFileSnapshot()]);
+      recentEntries = await addRecentEntry({
+        kind: 'file',
+        name: handle.name,
+        handle,
+      });
+      renderWelcomeRecents();
       return;
     }
     await clearExternalFileHandle();
     const snapshot = await workspace.exportExternalSnapshot(fileId);
-    if (snapshot) await saveExternalFileSnapshot(snapshot);
+    if (snapshot) {
+      await saveExternalFileSnapshot(snapshot);
+      recentEntries = await addRecentEntry({
+        kind: 'file',
+        name: snapshot.name,
+        snapshot,
+      });
+      renderWelcomeRecents();
+    }
   }
 
   async function chooseFolder() {
     const picked = await workspace.openFolder();
     if (!picked) return;
-    pendingReopen = null;
-    syncWelcomeButtons();
     const persistPromise = Promise.all([
       persistWorkspaceStorage(),
       clearExternalFileHandle(),
@@ -691,8 +743,6 @@ export function createApp({ mountEl, viewers = [] }) {
     try {
       const file = await workspace.openSingleFile();
       if (!file) return;
-      pendingReopen = null;
-      syncWelcomeButtons();
       const persistPromise = persistExternalStorage(file.id);
       history.length = 0;
       await loadDocument(file);
@@ -1235,36 +1285,72 @@ export function createApp({ mountEl, viewers = [] }) {
     }
   }
 
-  async function reopenPending() {
-    const pending = pendingReopen;
-    if (!pending) return;
-    if (pending.kind === 'folder') {
-      const status = await workspace.restoreFolderFromHandle(pending.handle, { request: true });
-      if (status === 'restored') {
-        pendingReopen = null;
-        syncWelcomeButtons();
-        await restoreRestoredWorkspace();
+  async function openRecent(id) {
+    const item = recentEntries.find((entry) => entry && entry.id === id);
+    if (!item) return;
+    if (item.kind === 'folder') {
+      if (item.handle) {
+        const status = await workspace.restoreFolderFromHandle(item.handle, { request: true });
+        if (status === 'restored') {
+          await clearExternalFileHandle();
+          await clearExternalFileSnapshot();
+          await persistWorkspaceStorage();
+          await restoreRestoredWorkspace();
+          return;
+        }
+        recentEntries = await removeRecentEntry(id);
+        renderWelcomeRecents();
+        showToast('Folder permission was not granted.');
         return;
       }
-      pendingReopen = null;
-      syncWelcomeButtons();
-      void clearWorkspaceHandle();
-      showToast('Folder permission was not granted.');
-    } else if (pending.kind === 'file') {
-      const res = await workspace.restoreFileFromHandle(pending.handle, { request: true });
-      pendingReopen = null;
-      syncWelcomeButtons();
-      if (res.status === 'restored' && res.doc) {
-        await loadDocument(res.doc, { initialMode: savedSession.lastMode });
-        await offerDraftRecovery();
-      } else {
-        void clearExternalFileHandle();
-        showToast('File permission was not granted.');
+      if (item.snapshot) {
+        const status = workspace.restoreFolderFromSnapshot(item.snapshot);
+        if (status === 'restored') {
+          await clearExternalFileHandle();
+          await clearExternalFileSnapshot();
+          await persistWorkspaceStorage();
+          await restoreRestoredWorkspace();
+          return;
+        }
       }
+      recentEntries = await removeRecentEntry(id);
+      renderWelcomeRecents();
+      showToast('Could not reopen the folder.');
+    } else if (item.kind === 'file') {
+      if (item.handle) {
+        const res = await workspace.restoreFileFromHandle(item.handle, { request: true });
+        if (res.status === 'restored' && res.doc) {
+          await persistExternalStorage(res.doc.id);
+          history.length = 0;
+          await loadDocument(res.doc, { initialMode: savedSession.lastMode });
+          await offerDraftRecovery();
+          return;
+        }
+        recentEntries = await removeRecentEntry(id);
+        renderWelcomeRecents();
+        showToast('File permission was not granted.');
+        return;
+      }
+      if (item.snapshot) {
+        const res = await workspace.restoreFileFromSnapshot(item.snapshot);
+        if (res.status === 'restored' && res.doc) {
+          await persistExternalStorage(res.doc.id);
+          history.length = 0;
+          await loadDocument(res.doc, { initialMode: savedSession.lastMode });
+          await offerDraftRecovery();
+          return;
+        }
+      }
+      recentEntries = await removeRecentEntry(id);
+      renderWelcomeRecents();
+      showToast('Could not reopen the file.');
     }
   }
 
   async function bootSession() {
+    recentEntries = await loadRecents();
+    renderWelcomeRecents();
+
     const dirHandle = await loadWorkspaceHandle();
     if (dirHandle) {
       const status = await workspace.restoreFolderFromHandle(dirHandle, { request: false });
@@ -1273,8 +1359,12 @@ export function createApp({ mountEl, viewers = [] }) {
         return;
       }
       if (status === 'needs-permission') {
-        pendingReopen = { kind: 'folder', handle: dirHandle, name: dirHandle.name };
-        syncWelcomeButtons();
+        recentEntries = await addRecentEntry({
+          kind: 'folder',
+          name: dirHandle.name,
+          handle: dirHandle,
+        });
+        renderWelcomeRecents();
         return;
       }
       void clearWorkspaceHandle();
@@ -1299,8 +1389,12 @@ export function createApp({ mountEl, viewers = [] }) {
         return;
       }
       if (res.status === 'needs-permission') {
-        pendingReopen = { kind: 'file', handle: fileHandle, name: fileHandle.name };
-        syncWelcomeButtons();
+        recentEntries = await addRecentEntry({
+          kind: 'file',
+          name: fileHandle.name,
+          handle: fileHandle,
+        });
+        renderWelcomeRecents();
         return;
       }
       void clearExternalFileHandle();
@@ -1366,7 +1460,7 @@ export function createApp({ mountEl, viewers = [] }) {
   }
   document.addEventListener('visibilitychange', onVisibilityChange);
 
-  syncWelcomeButtons();
+  renderWelcomeRecents();
   renderChrome();
   void bootSession();
 

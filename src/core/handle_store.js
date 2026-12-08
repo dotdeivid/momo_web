@@ -11,6 +11,8 @@ const WORKSPACE_KEY = 'workspace_dir';
 const EXTERNAL_FILE_KEY = 'external_file';
 const WORKSPACE_SNAPSHOT_KEY = 'workspace_snapshot';
 const EXTERNAL_SNAPSHOT_KEY = 'external_snapshot';
+const RECENTS_KEY = 'recents';
+const MAX_RECENTS = 6;
 
 function openDb() {
   return new Promise((resolve, reject) => {
@@ -122,4 +124,33 @@ export function loadExternalFileSnapshot() {
 
 export function clearExternalFileSnapshot() {
   return deleteHandle(EXTERNAL_SNAPSHOT_KEY);
+}
+
+export async function loadRecents() {
+  const list = await getHandle(RECENTS_KEY);
+  return Array.isArray(list) ? list : [];
+}
+
+export async function addRecentEntry({ kind, name, handle = null, snapshot = null }) {
+  if (!name || (kind !== 'folder' && kind !== 'file')) return loadRecents();
+  const id = `${kind}:${name}`;
+  const current = await loadRecents();
+  const entry = {
+    id,
+    kind,
+    name,
+    openedAt: Date.now(),
+    handle,
+    snapshot,
+  };
+  const next = [entry, ...current.filter((item) => item && item.id !== id)].slice(0, MAX_RECENTS);
+  await putHandle(RECENTS_KEY, next);
+  return next;
+}
+
+export async function removeRecentEntry(id) {
+  const current = await loadRecents();
+  const next = current.filter((item) => item && item.id !== id);
+  await putHandle(RECENTS_KEY, next);
+  return next;
 }
