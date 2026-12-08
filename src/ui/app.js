@@ -37,6 +37,7 @@ import {
   confirmDelete,
   openPopupMenu,
   showAboutDialog,
+  showRecentDialog,
   showThemeDialog,
 } from './dialogs.js';
 import { createEditorView } from './editor_view.js';
@@ -277,7 +278,6 @@ export function createApp({ mountEl, viewers = [] }) {
     onMenuAction(action) {
       void handleMenuAction(action);
     },
-    getRecents: () => recentEntries,
   });
 
   const formatHandlers = {
@@ -331,15 +331,19 @@ export function createApp({ mountEl, viewers = [] }) {
       void addToWorkspace(asFolder);
     },
     onOpenFolder() {
+      if (window.innerWidth < MOBILE_BREAKPOINT) {
+        sidebarOpen = false;
+        renderChrome();
+      }
       void chooseFolder();
     },
     onOpenFile() {
+      if (window.innerWidth < MOBILE_BREAKPOINT) {
+        sidebarOpen = false;
+        renderChrome();
+      }
       void openSingleFile();
     },
-    onOpenRecent(id) {
-      void openRecent(id);
-    },
-    getRecents: () => recentEntries,
     onRefresh() {
       void refreshWorkspace({ notify: true });
     },
@@ -424,13 +428,13 @@ export function createApp({ mountEl, viewers = [] }) {
   function renderChrome() {
     const previewing = session.mode === 'preview';
     const editing = hasActiveDoc && !previewing;
-    const hasContent = workspace.hasWorkspace || hasActiveDoc;
+    const hasWorkspace = workspace.hasWorkspace;
 
     welcomeView.hidden = hasActiveDoc;
     editorView.el.hidden = !editing;
     previewScroll.hidden = !(hasActiveDoc && previewing);
-    sidebar.el.hidden = !hasContent;
-    sidebar.scrimEl.hidden = !hasContent;
+    sidebar.el.hidden = !hasWorkspace;
+    sidebar.scrimEl.hidden = !hasWorkspace;
 
     formatTop.setVisible(editing);
     formatBottom.setVisible(editing);
@@ -439,7 +443,7 @@ export function createApp({ mountEl, viewers = [] }) {
     const hideBars = barsHidden && hasActiveDoc && previewing;
     topBar.update({
       hasDoc: hasActiveDoc,
-      canShowSidebar: hasContent,
+      canShowSidebar: hasWorkspace,
       hasHistory: history.length > 0,
       fileName: session.name,
       dirty: session.isDirty,
@@ -464,7 +468,7 @@ export function createApp({ mountEl, viewers = [] }) {
       outsideWorkspace: hasActiveDoc && workspace.hasWorkspace && !workspace.isInWorkspace(session.id),
       canManage: workspace.canManageFiles(),
       canRefresh: workspace.hasWritableFolder,
-      open: hasContent && sidebarOpen,
+      open: hasWorkspace && sidebarOpen,
     });
   }
 
@@ -1129,10 +1133,6 @@ export function createApp({ mountEl, viewers = [] }) {
 
   async function handleMenuAction(action) {
     barsHidden = false;
-    if (typeof action === 'string' && action.startsWith('recent:')) {
-      await openRecent(action.slice('recent:'.length));
-      return;
-    }
     switch (action) {
       case 'new':
         await startNewDocument();
@@ -1143,6 +1143,11 @@ export function createApp({ mountEl, viewers = [] }) {
       case 'open_folder':
         await chooseFolder();
         break;
+      case 'recent': {
+        const chosen = await showRecentDialog(recentEntries);
+        if (chosen) await openRecent(chosen);
+        break;
+      }
       case 'save_as':
         if (session.readOnly) await saveCopy();
         else if (session.isUntitled) await saveDocument();

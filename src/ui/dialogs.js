@@ -650,3 +650,60 @@ export function showAboutDialog() {
     },
   });
 }
+
+export function showRecentDialog(recents) {
+  return openDialog({
+    maxWidth: 560,
+    onDismissValue: null,
+    build(card, close) {
+      const header = document.createElement('div');
+      header.className = 'dialog-header';
+      const title = document.createElement('h2');
+      title.className = 'dialog-title';
+      title.textContent = 'Recent';
+      header.append(title, makeCloseBtn(() => close(null)));
+
+      if (!recents || !recents.length) {
+        const emptyTitle = document.createElement('p');
+        emptyTitle.className = 'dialog-body';
+        emptyTitle.style.margin = '0 0 4px';
+        emptyTitle.textContent = 'No recent workspaces yet';
+
+        const emptySub = document.createElement('p');
+        emptySub.className = 'dialog-muted';
+        emptySub.style.margin = '0 0 12px';
+        emptySub.textContent = 'Workspaces and files you open will appear here.';
+
+        card.append(header, emptyTitle, emptySub);
+        return;
+      }
+
+      const list = document.createElement('div');
+      list.className = 'recent-dialog-list';
+      for (const item of recents) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'recent-dialog-row';
+        row.innerHTML = iconSvg(item.kind === 'folder' ? 'folder' : 'description', 18);
+
+        const textCol = document.createElement('span');
+        textCol.className = 'recent-dialog-text';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'recent-dialog-name';
+        nameEl.textContent = item.name;
+
+        const kindEl = document.createElement('span');
+        kindEl.className = 'recent-dialog-kind';
+        kindEl.textContent = item.kind === 'folder' ? 'Folder' : 'File';
+
+        textCol.append(nameEl, kindEl);
+        row.appendChild(textCol);
+        row.addEventListener('click', () => close(item.id));
+        list.appendChild(row);
+      }
+
+      card.append(header, list);
+    },
+  });
+}

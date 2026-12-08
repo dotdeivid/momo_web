@@ -14,8 +14,6 @@ export function createSidebar({
   onAdd,
   onOpenFolder,
   onOpenFile,
-  onOpenRecent,
-  getRecents,
   onRefresh,
   searchContent,
 }) {
@@ -40,7 +38,7 @@ export function createSidebar({
 
   const folderNameEl = document.createElement('span');
   folderNameEl.className = 'sidebar-folder-name';
-  folderNameEl.textContent = 'No folder';
+  folderNameEl.textContent = 'No workspace';
 
   const refreshBtn = document.createElement('button');
   refreshBtn.type = 'button';
@@ -68,7 +66,7 @@ export function createSidebar({
   // Outside workspace notice
   const outsideNote = document.createElement('div');
   outsideNote.className = 'sidebar-note';
-  outsideNote.textContent = 'The open file is outside this folder.';
+  outsideNote.textContent = 'The open file is outside this workspace.';
   outsideNote.hidden = true;
 
   // Scrollable list
@@ -81,6 +79,27 @@ export function createSidebar({
 
   const footer = document.createElement('div');
   footer.className = 'sidebar-footer';
+
+  const openBtn = document.createElement('button');
+  openBtn.type = 'button';
+  openBtn.className = 'sidebar-footer-btn';
+  openBtn.textContent = 'Open…';
+  openBtn.title = 'Open a file, or a folder as the workspace';
+  openBtn.addEventListener('click', () => {
+    openPopupMenu({
+      anchor: openBtn,
+      groups: [
+        [
+          { id: 'file', label: 'File' },
+          { id: 'folder', label: 'Folder' },
+        ],
+      ],
+      onSelect: (id) => {
+        if (id === 'file') onOpenFile?.();
+        else if (id === 'folder') onOpenFolder?.();
+      },
+    });
+  });
 
   const addBtn = document.createElement('button');
   addBtn.type = 'button';
@@ -101,35 +120,7 @@ export function createSidebar({
     });
   });
 
-  const openBtn = document.createElement('button');
-  openBtn.type = 'button';
-  openBtn.className = 'sidebar-footer-btn';
-  openBtn.textContent = 'Open';
-  openBtn.addEventListener('click', () => {
-    const recents = getRecents?.() || [];
-    const items = [
-      { id: 'file', label: 'File…' },
-      { id: 'folder', label: 'Folder…' },
-      recents.length > 0
-        ? {
-            id: 'recents',
-            label: 'Recents',
-            submenu: [recents.map((r) => ({ id: `recent:${r.id}`, label: r.name }))],
-          }
-        : { id: 'recents', label: 'Recents', disabled: true },
-    ];
-    openPopupMenu({
-      anchor: openBtn,
-      groups: [items],
-      onSelect: (id) => {
-        if (id === 'file') onOpenFile?.();
-        else if (id === 'folder') onOpenFolder?.();
-        else if (id.startsWith('recent:')) onOpenRecent?.(id.slice('recent:'.length));
-      },
-    });
-  });
-
-  footer.append(addBtn, openBtn);
+  footer.append(openBtn, addBtn);
   aside.append(header, filterWrap, outsideNote, list, divider, footer);
 
   let state = {
@@ -350,7 +341,7 @@ export function createSidebar({
     upBtn.hidden = atRoot;
     refreshBtn.hidden = !state.canRefresh;
     folderNameEl.textContent = atRoot
-      ? state.workspaceName || 'Workspace'
+      ? state.workspaceName || 'No workspace'
       : state.folder.split('/').pop();
 
     const hasEntries = Boolean(state.entries && state.entries.length > 0);
