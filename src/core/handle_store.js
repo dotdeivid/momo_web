@@ -12,7 +12,7 @@ const EXTERNAL_FILE_KEY = 'external_file';
 const WORKSPACE_SNAPSHOT_KEY = 'workspace_snapshot';
 const EXTERNAL_SNAPSHOT_KEY = 'external_snapshot';
 const RECENTS_KEY = 'recents';
-const MAX_RECENTS = 6;
+const MAX_RECENTS = 5;
 
 function openDb() {
   return new Promise((resolve, reject) => {
