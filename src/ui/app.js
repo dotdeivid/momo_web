@@ -20,8 +20,10 @@ import {
   removeRecentEntry,
   saveExternalFileHandle,
   saveExternalFileSnapshot,
+  saveExternalFileSnapshotRef,
   saveWorkspaceHandle,
   saveWorkspaceSnapshot,
+  saveWorkspaceSnapshotRef,
 } from '../core/handle_store.js';
 import * as MarkdownFormat from '../core/markdown_format.js';
 import { createSettingsStore } from '../core/storage.js';
@@ -85,6 +87,8 @@ export function createApp({ mountEl, viewers = [] }) {
   let barsHidden = false;
   let leftTab = false;
   let justSaved = false;
+  /** Workspace or file copies being written (shows "Saving…", guards leaving). */
+  let savingCount = 0;
   let autosaving = false;
   let draftTimer = null;
   let autosaveTimer = null;
@@ -449,6 +453,7 @@ export function createApp({ mountEl, viewers = [] }) {
       fileName: session.name,
       dirty: session.isDirty,
       saved: justSaved,
+      saving: savingCount > 0,
       readOnly: session.readOnly,
       canUndo: session.canUndo,
       canRedo: session.canRedo,
@@ -640,58 +645,84 @@ export function createApp({ mountEl, viewers = [] }) {
     requestAnimationFrame(() => editorView.focus());
   }
 
-  async function persistWorkspaceStorage() {
-    const rootHandle = workspace.getRootHandle();
-    if (rootHandle) {
-      await Promise.all([saveWorkspaceHandle(rootHandle), clearWorkspaceSnapshot()]);
-      recentEntries = await addRecentEntry({
-        kind: 'folder',
-        name: workspace.workspaceName || rootHandle.name,
-        handle: rootHandle,
-      });
-      renderWelcomeRecents();
-      return;
-    }
-    await clearWorkspaceHandle();
-    if (!workspace.hasWorkspace) {
-      await clearWorkspaceSnapshot();
-      return;
-    }
-    const snapshot = await workspace.exportSnapshot();
-    if (snapshot) {
-      await saveWorkspaceSnapshot(snapshot);
-      recentEntries = await addRecentEntry({
-        kind: 'folder',
-        name: workspace.workspaceName || snapshot.name,
-        snapshot,
-      });
-      renderWelcomeRecents();
+  /** Runs [work] while the top bar shows "Saving…" (and leaving the page asks first). */
+  async function whileSaving(work) {
+    savingCount += 1;
+    if (savingCount === 1) renderChrome();
+    try {
+      return await work();
+    } finally {
+      savingCount -= 1;
+      if (savingCount === 0) renderChrome();
     }
   }
 
-  async function persistExternalStorage(fileId) {
-    const handle = workspace.getExternalHandle(fileId);
-    if (handle) {
-      await Promise.all([saveExternalFileHandle(handle), clearExternalFileSnapshot()]);
-      recentEntries = await addRecentEntry({
-        kind: 'file',
-        name: handle.name,
-        handle,
-      });
+  /**
+   * Remembers the open folder for the next visit. With a File System Access handle that is
+   * a small reference. Without one (Android) the folder's files are copied, which takes a
+   * few seconds: the recent entry is written first, the copy once, and [reuseSnapshot]
+   * (the folder was just restored from its own copy) skips copying it again.
+   */
+  function persistWorkspaceStorage({ reuseSnapshot = false } = {}) {
+    return whileSaving(async () => {
+      const rootHandle = workspace.getRootHandle();
+      if (rootHandle) {
+        await Promise.all([saveWorkspaceHandle(rootHandle), clearWorkspaceSnapshot()]);
+        recentEntries = await addRecentEntry({
+          kind: 'folder',
+          name: workspace.workspaceName || rootHandle.name,
+          handle: rootHandle,
+        });
+        renderWelcomeRecents();
+        return;
+      }
+      await clearWorkspaceHandle();
+      if (!workspace.hasWorkspace) {
+        await clearWorkspaceSnapshot();
+        return;
+      }
+      const name = workspace.workspaceName;
+      recentEntries = await addRecentEntry({ kind: 'folder', name, hasSnapshot: true });
       renderWelcomeRecents();
-      return;
-    }
-    await clearExternalFileHandle();
-    const snapshot = await workspace.exportExternalSnapshot(fileId);
-    if (snapshot) {
+      if (reuseSnapshot) {
+        await saveWorkspaceSnapshotRef(name);
+        return;
+      }
+      const snapshot = await workspace.exportSnapshot();
+      if (snapshot) await saveWorkspaceSnapshot(snapshot);
+    });
+  }
+
+  /**
+   * Same as [persistWorkspaceStorage], for a single file opened outside a folder. [reuseName]
+   * (the file was just restored from its own copy) only points to that copy again.
+   */
+  function persistExternalStorage(fileId, { reuseName = null } = {}) {
+    return whileSaving(async () => {
+      const handle = workspace.getExternalHandle(fileId);
+      if (handle) {
+        await Promise.all([saveExternalFileHandle(handle), clearExternalFileSnapshot()]);
+        recentEntries = await addRecentEntry({
+          kind: 'file',
+          name: handle.name,
+          handle,
+        });
+        renderWelcomeRecents();
+        return;
+      }
+      await clearExternalFileHandle();
+      if (reuseName) {
+        recentEntries = await addRecentEntry({ kind: 'file', name: reuseName, hasSnapshot: true });
+        renderWelcomeRecents();
+        await saveExternalFileSnapshotRef(reuseName);
+        return;
+      }
+      const snapshot = await workspace.exportExternalSnapshot(fileId);
+      if (!snapshot) return;
+      recentEntries = await addRecentEntry({ kind: 'file', name: snapshot.name, hasSnapshot: true });
+      renderWelcomeRecents();
       await saveExternalFileSnapshot(snapshot);
-      recentEntries = await addRecentEntry({
-        kind: 'file',
-        name: snapshot.name,
-        snapshot,
-      });
-      renderWelcomeRecents();
-    }
+    });
   }
 
   async function chooseFolder() {
@@ -1347,7 +1378,7 @@ export function createApp({ mountEl, viewers = [] }) {
         if (status === 'restored') {
           await clearExternalFileHandle();
           await clearExternalFileSnapshot();
-          await persistWorkspaceStorage();
+          await persistWorkspaceStorage({ reuseSnapshot: true });
           sidebarOpen = window.innerWidth >= MOBILE_BREAKPOINT;
           await restoreRestoredWorkspace();
           renderChrome();
@@ -1381,7 +1412,7 @@ export function createApp({ mountEl, viewers = [] }) {
       if (fileSnapshot) {
         const res = await workspace.restoreFileFromSnapshot(fileSnapshot);
         if (res.status === 'restored' && res.doc) {
-          await persistExternalStorage(res.doc.id);
+          await persistExternalStorage(res.doc.id, { reuseName: fileSnapshot.name });
           history.length = 0;
           await loadDocument(res.doc, { initialMode: savedSession.lastMode });
           if (window.innerWidth < MOBILE_BREAKPOINT) {
@@ -1431,10 +1462,11 @@ export function createApp({ mountEl, viewers = [] }) {
     if (workspaceSnapshot) {
       const status = workspace.restoreFolderFromSnapshot(workspaceSnapshot);
       if (status === 'restored') {
+        // Already stored: only move it to the top of the recents (no 27 MB rewrite).
         recentEntries = await addRecentEntry({
           kind: 'folder',
           name: workspaceSnapshot.name,
-          snapshot: workspaceSnapshot,
+          hasSnapshot: true,
         });
         renderWelcomeRecents();
         await restoreRestoredWorkspace();
@@ -1476,7 +1508,7 @@ export function createApp({ mountEl, viewers = [] }) {
         recentEntries = await addRecentEntry({
           kind: 'file',
           name: fileSnapshot.name,
-          snapshot: fileSnapshot,
+          hasSnapshot: true,
         });
         renderWelcomeRecents();
         await loadDocument(res.doc, { initialMode: savedSession.lastMode });
@@ -1496,7 +1528,9 @@ export function createApp({ mountEl, viewers = [] }) {
     rememberPosition();
     writeDraftNow();
     persistSessionNow();
-    if (hasActiveDoc && session.isDirty) {
+    // Unsaved text, or a workspace copy still being written: ask before leaving. Browsers
+    // show their own generic message; a custom text is not allowed.
+    if ((hasActiveDoc && session.isDirty) || savingCount > 0) {
       ev.preventDefault();
       ev.returnValue = '';
     }

@@ -67,6 +67,17 @@ export function createTopBar({
   savedBadge.textContent = 'Saved';
   savedBadge.hidden = true;
 
+  // While a workspace copy is being written (Android keeps the folder's files to reopen it).
+  const savingBadge = document.createElement('span');
+  savingBadge.className = 'saving-badge';
+  savingBadge.setAttribute('role', 'status');
+  savingBadge.setAttribute('aria-live', 'polite');
+  const spinner = document.createElement('span');
+  spinner.className = 'saving-spinner';
+  spinner.setAttribute('aria-hidden', 'true');
+  savingBadge.append(spinner, document.createTextNode('Saving…'));
+  savingBadge.hidden = true;
+
   const undoBtn = document.createElement('button');
   undoBtn.type = 'button';
   undoBtn.className = 'bar-icon-btn';
@@ -159,6 +170,7 @@ export function createTopBar({
     titleCluster,
     dirtyDot,
     savedBadge,
+    savingBadge,
     undoBtn,
     redoBtn,
     laserBtn,
@@ -175,6 +187,7 @@ export function createTopBar({
     fileName,
     dirty,
     saved,
+    saving = false,
     readOnly,
     canUndo,
     canRedo,
@@ -189,7 +202,8 @@ export function createTopBar({
     fileNameEl.textContent = hasDoc ? fileName : 'Momo';
     readOnlyBadge.hidden = !hasDoc || !readOnly;
     dirtyDot.hidden = !hasDoc || !dirty;
-    savedBadge.hidden = !hasDoc || dirty || !saved;
+    savingBadge.hidden = !saving;
+    savedBadge.hidden = !hasDoc || dirty || !saved || saving;
 
     undoBtn.hidden = !hasDoc || previewing;
     redoBtn.hidden = !hasDoc || previewing;

@@ -177,3 +177,55 @@ test('handle_store falls back to localStorage for snapshots and recents when Ind
   assert.equal(new TextDecoder().decode(loadedExt.bytes), '# Android Test');
   delete globalThis.localStorage;
 });
+
+test('a workspace copy is stored once, and its recent entry does not wait for it', async () => {
+  const map = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+  };
+  const snapshot = {
+    name: 'Notes',
+    items: [
+      {
+        id: 'a.md',
+        name: 'a.md',
+        folder: '',
+        ext: '.md',
+        type: 'text/markdown',
+        lastModified: 1,
+        bytes: new TextEncoder().encode('# A'),
+      },
+    ],
+  };
+
+  // Written first: a reload before the copy lands still finds the recent entry.
+  await addRecentEntry({ kind: 'folder', name: 'Notes', hasSnapshot: true });
+  assert.deepEqual(
+    (await loadRecents()).map((r) => [r.id, r.hasSnapshot]),
+    [['folder:Notes', true]],
+  );
+  assert.equal(await loadWorkspaceSnapshot(), null);
+
+  // One copy (with the recent entry); the workspace only points to it.
+  await saveWorkspaceSnapshot(snapshot);
+  const copies = [...map.entries()].filter(([, v]) => v.includes('"b64"'));
+  assert.deepEqual(
+    copies.map(([k]) => k),
+    ['momo_web_fb_recent_snapshot:folder:Notes'],
+  );
+  assert.equal(map.get('momo_web_fb_workspace_snapshot'), '{"ref":"folder:Notes"}');
+  const restored = await loadWorkspaceSnapshot();
+  assert.equal(new TextDecoder().decode(restored.items[0].bytes), '# A');
+  assert.equal((await loadRecentSnapshot('folder:Notes')).name, 'Notes');
+
+  // A copy saved by an older version (full snapshot under the workspace key) still loads.
+  map.clear();
+  map.set(
+    'momo_web_fb_workspace_snapshot',
+    JSON.stringify({ name: 'Old', items: [{ id: 'o.md', name: 'o.md', b64: btoa('# O') }] }),
+  );
+  assert.equal(new TextDecoder().decode((await loadWorkspaceSnapshot()).items[0].bytes), '# O');
+  delete globalThis.localStorage;
+});

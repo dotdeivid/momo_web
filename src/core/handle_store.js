@@ -216,6 +216,50 @@ function deserializeSnapshotFromLs(raw) {
   }
 }
 
+// ---- Snapshot references --------------------------------------------------------------------
+// A snapshot is stored once, under its recent entry; the workspace and the open single file
+// only keep a small `{ ref }` to it. Older saves stored the full snapshot under their own key,
+// which is still read.
+
+export function recentId(kind, name) {
+  return `${kind}:${name}`;
+}
+
+async function writeRef(key, id) {
+  const ref = { ref: id };
+  lsSet(key, JSON.stringify(ref));
+  await putHandle(key, ref);
+}
+
+async function loadSnapshotOrRef(key) {
+  let value = await getHandle(key);
+  if (!value) {
+    const raw = lsGet(key);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        value = parsed && typeof parsed.ref === 'string' ? parsed : deserializeSnapshotFromLs(raw);
+      } catch {
+        value = null;
+      }
+    }
+  }
+  if (value && typeof value.ref === 'string') return loadRecentSnapshot(value.ref);
+  return value || null;
+}
+
+/**
+ * Stores the full copy of a folder or file for [id]. Returns whether it was written (false
+ * when the browser refused it, e.g. out of quota).
+ */
+export async function saveRecentSnapshot(id, snapshot) {
+  const key = `${RECENT_SNAPSHOT_PREFIX}${id}`;
+  const serialized = serializeSnapshotForLs(snapshot);
+  if (serialized) lsSet(key, serialized);
+  else lsDel(key);
+  return putHandle(key, snapshot);
+}
+
 // ---- Public API -------------------------------------------------------------------------------
 
 export function saveWorkspaceHandle(handle) {
@@ -244,16 +288,18 @@ export function clearExternalFileHandle() {
 
 export async function saveWorkspaceSnapshot(snapshot) {
   if (!snapshot) return clearWorkspaceSnapshot();
-  const serialized = serializeSnapshotForLs(snapshot);
-  if (serialized) lsSet(WORKSPACE_SNAPSHOT_KEY, serialized);
-  else lsDel(WORKSPACE_SNAPSHOT_KEY);
-  await putHandle(WORKSPACE_SNAPSHOT_KEY, snapshot);
+  const stored = await saveRecentSnapshot(recentId('folder', snapshot.name), snapshot);
+  await saveWorkspaceSnapshotRef(snapshot.name);
+  return stored;
+}
+
+/** Points the workspace to the copy kept with its recent entry (no data is written). */
+export async function saveWorkspaceSnapshotRef(name) {
+  await writeRef(WORKSPACE_SNAPSHOT_KEY, recentId('folder', name));
 }
 
 export async function loadWorkspaceSnapshot() {
-  const fromIdb = await getHandle(WORKSPACE_SNAPSHOT_KEY);
-  if (fromIdb) return fromIdb;
-  return deserializeSnapshotFromLs(lsGet(WORKSPACE_SNAPSHOT_KEY));
+  return loadSnapshotOrRef(WORKSPACE_SNAPSHOT_KEY);
 }
 
 export async function clearWorkspaceSnapshot() {
@@ -263,16 +309,18 @@ export async function clearWorkspaceSnapshot() {
 
 export async function saveExternalFileSnapshot(snapshot) {
   if (!snapshot) return clearExternalFileSnapshot();
-  const serialized = serializeSnapshotForLs(snapshot);
-  if (serialized) lsSet(EXTERNAL_SNAPSHOT_KEY, serialized);
-  else lsDel(EXTERNAL_SNAPSHOT_KEY);
-  await putHandle(EXTERNAL_SNAPSHOT_KEY, snapshot);
+  const stored = await saveRecentSnapshot(recentId('file', snapshot.name), snapshot);
+  await saveExternalFileSnapshotRef(snapshot.name);
+  return stored;
+}
+
+/** Points the open single file to the copy kept with its recent entry. */
+export async function saveExternalFileSnapshotRef(name) {
+  await writeRef(EXTERNAL_SNAPSHOT_KEY, recentId('file', name));
 }
 
 export async function loadExternalFileSnapshot() {
-  const fromIdb = await getHandle(EXTERNAL_SNAPSHOT_KEY);
-  if (fromIdb) return fromIdb;
-  return deserializeSnapshotFromLs(lsGet(EXTERNAL_SNAPSHOT_KEY));
+  return loadSnapshotOrRef(EXTERNAL_SNAPSHOT_KEY);
 }
 
 export async function clearExternalFileSnapshot() {
@@ -301,23 +349,28 @@ export async function loadRecentSnapshot(id) {
   return deserializeSnapshotFromLs(lsGet(key));
 }
 
-export async function addRecentEntry({ kind, name, handle = null, snapshot = null }) {
+/**
+ * Moves [name] to the top of the recents. The small list is written first, so it survives
+ * even if a large [snapshot] that follows is cut short (a reload while saving). Pass
+ * [hasSnapshot] when the copy is (or will be) stored separately with [saveRecentSnapshot].
+ */
+export async function addRecentEntry({
+  kind,
+  name,
+  handle = null,
+  snapshot = null,
+  hasSnapshot = false,
+}) {
   if (!name || (kind !== 'folder' && kind !== 'file')) return loadRecents();
-  const id = `${kind}:${name}`;
+  const id = recentId(kind, name);
   const current = await loadRecents();
-  if (snapshot) {
-    const snapKey = `${RECENT_SNAPSHOT_PREFIX}${id}`;
-    const serialized = serializeSnapshotForLs(snapshot);
-    if (serialized) lsSet(snapKey, serialized);
-    await putHandle(snapKey, snapshot);
-  }
   const entry = {
     id,
     kind,
     name,
     openedAt: Date.now(),
     handle,
-    hasSnapshot: Boolean(snapshot),
+    hasSnapshot: Boolean(snapshot) || hasSnapshot,
   };
   const deduped = [entry, ...current.filter((item) => item && item.id !== id)];
   const next = deduped.slice(0, MAX_RECENTS);
@@ -329,16 +382,17 @@ export async function addRecentEntry({ kind, name, handle = null, snapshot = nul
       void deleteHandle(oldKey);
     }
   }
-  const lsRecents = next.map(({ id: rid, kind: rkind, name: rname, openedAt, hasSnapshot }) => ({
+  const lsRecents = next.map(({ id: rid, kind: rkind, name: rname, openedAt, hasSnapshot: has }) => ({
     id: rid,
     kind: rkind,
     name: rname,
     openedAt,
     handle: null,
-    hasSnapshot,
+    hasSnapshot: has,
   }));
   lsSet(RECENTS_KEY, JSON.stringify(lsRecents));
   await putHandle(RECENTS_KEY, next);
+  if (snapshot) await saveRecentSnapshot(id, snapshot);
   return next;
 }
 
