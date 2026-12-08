@@ -38,7 +38,7 @@ export function createSidebar({
 
   const folderNameEl = document.createElement('span');
   folderNameEl.className = 'sidebar-folder-name';
-  folderNameEl.textContent = 'No folder';
+  folderNameEl.textContent = 'No workspace';
 
   const refreshBtn = document.createElement('button');
   refreshBtn.type = 'button';
@@ -66,7 +66,7 @@ export function createSidebar({
   // Outside workspace notice
   const outsideNote = document.createElement('div');
   outsideNote.className = 'sidebar-note';
-  outsideNote.textContent = 'The open file is outside this folder.';
+  outsideNote.textContent = 'The open file is outside this workspace.';
   outsideNote.hidden = true;
 
   // Scrollable list
@@ -79,6 +79,27 @@ export function createSidebar({
 
   const footer = document.createElement('div');
   footer.className = 'sidebar-footer';
+
+  const openBtn = document.createElement('button');
+  openBtn.type = 'button';
+  openBtn.className = 'sidebar-footer-btn';
+  openBtn.textContent = 'Open…';
+  openBtn.title = 'Open a file, or a folder as the workspace';
+  openBtn.addEventListener('click', () => {
+    openPopupMenu({
+      anchor: openBtn,
+      groups: [
+        [
+          { id: 'file', label: 'File' },
+          { id: 'folder', label: 'Folder' },
+        ],
+      ],
+      onSelect: (id) => {
+        if (id === 'file') onOpenFile?.();
+        else if (id === 'folder') onOpenFolder?.();
+      },
+    });
+  });
 
   const addBtn = document.createElement('button');
   addBtn.type = 'button';
@@ -99,19 +120,7 @@ export function createSidebar({
     });
   });
 
-  const openFolderBtn = document.createElement('button');
-  openFolderBtn.type = 'button';
-  openFolderBtn.className = 'sidebar-footer-btn';
-  openFolderBtn.textContent = 'Choose folder';
-  openFolderBtn.addEventListener('click', onOpenFolder);
-
-  const openFileBtn = document.createElement('button');
-  openFileBtn.type = 'button';
-  openFileBtn.className = 'sidebar-footer-btn';
-  openFileBtn.textContent = 'Open file';
-  openFileBtn.addEventListener('click', onOpenFile);
-
-  footer.append(addBtn, openFolderBtn, openFileBtn);
+  footer.append(openBtn, addBtn);
   aside.append(header, filterWrap, outsideNote, list, divider, footer);
 
   let state = {
@@ -332,7 +341,7 @@ export function createSidebar({
     upBtn.hidden = atRoot;
     refreshBtn.hidden = !state.canRefresh;
     folderNameEl.textContent = atRoot
-      ? state.workspaceName || 'Workspace'
+      ? state.workspaceName || 'No workspace'
       : state.folder.split('/').pop();
 
     const hasEntries = Boolean(state.entries && state.entries.length > 0);
@@ -344,7 +353,6 @@ export function createSidebar({
 
     outsideNote.hidden = !state.entries || !state.outsideWorkspace || Boolean(filterInput.value.trim());
     addBtn.hidden = !state.entries || !onAdd;
-    openFolderBtn.textContent = state.entries ? 'Open folder' : 'Choose folder';
 
     aside.classList.toggle('collapsed', !state.open);
     scrim.classList.toggle('open', Boolean(state.open));

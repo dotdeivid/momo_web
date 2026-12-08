@@ -6,18 +6,24 @@
 import { appearanceCssVars, clampTextScale, fontById, styleById, themeById } from '../config/themes.js';
 import { createDocumentSession } from '../core/document_session.js';
 import {
+  addRecentEntry,
   clearExternalFileHandle,
   clearExternalFileSnapshot,
   clearWorkspaceHandle,
   clearWorkspaceSnapshot,
   loadExternalFileHandle,
   loadExternalFileSnapshot,
+  loadRecentSnapshot,
+  loadRecents,
   loadWorkspaceHandle,
   loadWorkspaceSnapshot,
+  removeRecentEntry,
   saveExternalFileHandle,
   saveExternalFileSnapshot,
+  saveExternalFileSnapshotRef,
   saveWorkspaceHandle,
   saveWorkspaceSnapshot,
+  saveWorkspaceSnapshotRef,
 } from '../core/handle_store.js';
 import * as MarkdownFormat from '../core/markdown_format.js';
 import { createSettingsStore } from '../core/storage.js';
@@ -31,7 +37,9 @@ import {
   askUnsavedChanges,
   confirmClear,
   confirmDelete,
+  openPopupMenu,
   showAboutDialog,
+  showRecentDialog,
   showThemeDialog,
 } from './dialogs.js';
 import { createEditorView } from './editor_view.js';
@@ -65,6 +73,7 @@ export function createApp({ mountEl, viewers = [] }) {
 
   const savedSession = store.loadSession();
 
+  let booting = true;
   let hasActiveDoc = false;
   let sidebarOpen =
     savedSession.sidebarOpen !== null
@@ -72,12 +81,14 @@ export function createApp({ mountEl, viewers = [] }) {
       : window.innerWidth >= MOBILE_BREAKPOINT;
   let currentFolder = savedSession.currentFolder || '';
   let entries = null;
-  let pendingReopen = null; // { kind: 'folder' | 'file', handle, name }
+  let recentEntries = [];
   let findOpen = false;
   let laserOn = false;
   let barsHidden = false;
   let leftTab = false;
   let justSaved = false;
+  /** Workspace or file copies being written (shows "Saving…", guards leaving). */
+  let savingCount = 0;
   let autosaving = false;
   let draftTimer = null;
   let autosaveTimer = null;
@@ -139,10 +150,12 @@ export function createApp({ mountEl, viewers = [] }) {
       <h1 class="welcome-title">Momo</h1>
       <p class="welcome-sub">A quiet Markdown reader and editor in your browser. Open a local folder or file to read with KaTeX math, Mermaid diagrams and VS Code styling.</p>
       <div class="welcome-actions">
-        <button type="button" class="btn-primary" data-welcome="reopen" hidden></button>
-        <button type="button" class="btn-primary" data-welcome="folder">Open folder</button>
-        <button type="button" class="btn-text" data-welcome="file">Open file</button>
+        <button type="button" class="btn-primary" data-welcome="open">Open folder or file</button>
         <button type="button" class="btn-text" data-welcome="new">New document</button>
+      </div>
+      <div class="welcome-recents">
+        <h2 class="welcome-recents-title">Recents</h2>
+        <div class="welcome-recents-list"></div>
       </div>
       <p class="welcome-note">Local-only: files are read in your browser memory and are never uploaded to any server. Drop a folder or .md file anywhere.</p>
     </div>
@@ -323,9 +336,17 @@ export function createApp({ mountEl, viewers = [] }) {
       void addToWorkspace(asFolder);
     },
     onOpenFolder() {
+      if (window.innerWidth < MOBILE_BREAKPOINT) {
+        sidebarOpen = false;
+        renderChrome();
+      }
       void chooseFolder();
     },
     onOpenFile() {
+      if (window.innerWidth < MOBILE_BREAKPOINT) {
+        sidebarOpen = false;
+        renderChrome();
+      }
       void openSingleFile();
     },
     onRefresh() {
@@ -340,27 +361,61 @@ export function createApp({ mountEl, viewers = [] }) {
   });
 
   welcomeView.addEventListener('click', (ev) => {
+    const recentBtn = ev.target.closest('[data-recent-id]');
+    if (recentBtn) {
+      void openRecent(recentBtn.getAttribute('data-recent-id'));
+      return;
+    }
     const btn = ev.target.closest('[data-welcome]');
     if (!btn) return;
     const action = btn.getAttribute('data-welcome');
-    if (action === 'reopen') void reopenPending();
-    else if (action === 'folder') void chooseFolder();
-    else if (action === 'file') void openSingleFile();
-    else if (action === 'new') void startNewDocument();
+    if (action === 'open') {
+      openPopupMenu({
+        anchor: btn,
+        groups: [
+          [
+            { id: 'folder', label: 'Folder…' },
+            { id: 'file', label: 'File…' },
+          ],
+        ],
+        onSelect: (id) => {
+          if (id === 'folder') void chooseFolder();
+          else if (id === 'file') void openSingleFile();
+        },
+      });
+    } else if (action === 'new') void startNewDocument();
   });
 
-  const reopenBtn = welcomeView.querySelector('[data-welcome="reopen"]');
-  const welcomeFolderBtn = welcomeView.querySelector('[data-welcome="folder"]');
+  const recentsWrap = welcomeView.querySelector('.welcome-recents');
+  const recentsList = welcomeView.querySelector('.welcome-recents-list');
 
-  function syncWelcomeButtons() {
-    if (!reopenBtn || !welcomeFolderBtn) return;
-    if (pendingReopen) {
-      reopenBtn.hidden = false;
-      reopenBtn.textContent = `Reopen "${pendingReopen.name}"`;
-      welcomeFolderBtn.className = 'btn-text';
-    } else {
-      reopenBtn.hidden = true;
-      welcomeFolderBtn.className = 'btn-primary';
+  function renderWelcomeRecents() {
+    if (!recentsWrap || !recentsList) return;
+    recentsList.textContent = '';
+    if (!recentEntries.length) {
+      const emptyEl = document.createElement('p');
+      emptyEl.className = 'welcome-recents-empty';
+      emptyEl.textContent = 'No recent workspaces yet.';
+      recentsList.appendChild(emptyEl);
+      return;
+    }
+    for (const item of recentEntries) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'welcome-recent-item';
+      btn.setAttribute('data-recent-id', item.id);
+      btn.innerHTML = iconSvg(item.kind === 'folder' ? 'folder' : 'description', 16);
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'welcome-recent-name';
+      nameEl.textContent = item.name;
+
+      const kindEl = document.createElement('span');
+      kindEl.className = 'welcome-recent-kind';
+      kindEl.textContent = item.kind === 'folder' ? 'Folder' : 'File';
+
+      btn.append(nameEl, kindEl);
+      recentsList.appendChild(btn);
     }
   }
 
@@ -378,10 +433,13 @@ export function createApp({ mountEl, viewers = [] }) {
   function renderChrome() {
     const previewing = session.mode === 'preview';
     const editing = hasActiveDoc && !previewing;
+    const hasWorkspace = workspace.hasWorkspace;
 
-    welcomeView.hidden = hasActiveDoc;
+    welcomeView.hidden = booting || hasActiveDoc;
     editorView.el.hidden = !editing;
     previewScroll.hidden = !(hasActiveDoc && previewing);
+    sidebar.el.hidden = !hasWorkspace;
+    sidebar.scrimEl.hidden = !hasWorkspace;
 
     formatTop.setVisible(editing);
     formatBottom.setVisible(editing);
@@ -390,10 +448,12 @@ export function createApp({ mountEl, viewers = [] }) {
     const hideBars = barsHidden && hasActiveDoc && previewing;
     topBar.update({
       hasDoc: hasActiveDoc,
+      canShowSidebar: hasWorkspace,
       hasHistory: history.length > 0,
       fileName: session.name,
       dirty: session.isDirty,
       saved: justSaved,
+      saving: savingCount > 0,
       readOnly: session.readOnly,
       canUndo: session.canUndo,
       canRedo: session.canRedo,
@@ -414,7 +474,7 @@ export function createApp({ mountEl, viewers = [] }) {
       outsideWorkspace: hasActiveDoc && workspace.hasWorkspace && !workspace.isInWorkspace(session.id),
       canManage: workspace.canManageFiles(),
       canRefresh: workspace.hasWritableFolder,
-      open: sidebarOpen,
+      open: hasWorkspace && sidebarOpen,
     });
   }
 
@@ -585,37 +645,89 @@ export function createApp({ mountEl, viewers = [] }) {
     requestAnimationFrame(() => editorView.focus());
   }
 
-  async function persistWorkspaceStorage() {
-    const rootHandle = workspace.getRootHandle();
-    if (rootHandle) {
-      await Promise.all([saveWorkspaceHandle(rootHandle), clearWorkspaceSnapshot()]);
-      return;
+  /** Runs [work] while the top bar shows "Saving…" (and leaving the page asks first). */
+  async function whileSaving(work) {
+    savingCount += 1;
+    if (savingCount === 1) renderChrome();
+    try {
+      return await work();
+    } finally {
+      savingCount -= 1;
+      if (savingCount === 0) renderChrome();
     }
-    await clearWorkspaceHandle();
-    if (!workspace.hasWorkspace) {
-      await clearWorkspaceSnapshot();
-      return;
-    }
-    const snapshot = await workspace.exportSnapshot();
-    if (snapshot) await saveWorkspaceSnapshot(snapshot);
   }
 
-  async function persistExternalStorage(fileId) {
-    const handle = workspace.getExternalHandle(fileId);
-    if (handle) {
-      await Promise.all([saveExternalFileHandle(handle), clearExternalFileSnapshot()]);
-      return;
-    }
-    await clearExternalFileHandle();
-    const snapshot = await workspace.exportExternalSnapshot(fileId);
-    if (snapshot) await saveExternalFileSnapshot(snapshot);
+  /**
+   * Remembers the open folder for the next visit. With a File System Access handle that is
+   * a small reference. Without one (Android) the folder's files are copied, which takes a
+   * few seconds: the recent entry is written first, the copy once, and [reuseSnapshot]
+   * (the folder was just restored from its own copy) skips copying it again.
+   */
+  function persistWorkspaceStorage({ reuseSnapshot = false } = {}) {
+    return whileSaving(async () => {
+      const rootHandle = workspace.getRootHandle();
+      if (rootHandle) {
+        await Promise.all([saveWorkspaceHandle(rootHandle), clearWorkspaceSnapshot()]);
+        recentEntries = await addRecentEntry({
+          kind: 'folder',
+          name: workspace.workspaceName || rootHandle.name,
+          handle: rootHandle,
+        });
+        renderWelcomeRecents();
+        return;
+      }
+      await clearWorkspaceHandle();
+      if (!workspace.hasWorkspace) {
+        await clearWorkspaceSnapshot();
+        return;
+      }
+      const name = workspace.workspaceName;
+      recentEntries = await addRecentEntry({ kind: 'folder', name, hasSnapshot: true });
+      renderWelcomeRecents();
+      if (reuseSnapshot) {
+        await saveWorkspaceSnapshotRef(name);
+        return;
+      }
+      const snapshot = await workspace.exportSnapshot();
+      if (snapshot) await saveWorkspaceSnapshot(snapshot);
+    });
+  }
+
+  /**
+   * Same as [persistWorkspaceStorage], for a single file opened outside a folder. [reuseName]
+   * (the file was just restored from its own copy) only points to that copy again.
+   */
+  function persistExternalStorage(fileId, { reuseName = null } = {}) {
+    return whileSaving(async () => {
+      const handle = workspace.getExternalHandle(fileId);
+      if (handle) {
+        await Promise.all([saveExternalFileHandle(handle), clearExternalFileSnapshot()]);
+        recentEntries = await addRecentEntry({
+          kind: 'file',
+          name: handle.name,
+          handle,
+        });
+        renderWelcomeRecents();
+        return;
+      }
+      await clearExternalFileHandle();
+      if (reuseName) {
+        recentEntries = await addRecentEntry({ kind: 'file', name: reuseName, hasSnapshot: true });
+        renderWelcomeRecents();
+        await saveExternalFileSnapshotRef(reuseName);
+        return;
+      }
+      const snapshot = await workspace.exportExternalSnapshot(fileId);
+      if (!snapshot) return;
+      recentEntries = await addRecentEntry({ kind: 'file', name: snapshot.name, hasSnapshot: true });
+      renderWelcomeRecents();
+      await saveExternalFileSnapshot(snapshot);
+    });
   }
 
   async function chooseFolder() {
     const picked = await workspace.openFolder();
     if (!picked) return;
-    pendingReopen = null;
-    syncWelcomeButtons();
     const persistPromise = Promise.all([
       persistWorkspaceStorage(),
       clearExternalFileHandle(),
@@ -691,8 +803,6 @@ export function createApp({ mountEl, viewers = [] }) {
     try {
       const file = await workspace.openSingleFile();
       if (!file) return;
-      pendingReopen = null;
-      syncWelcomeButtons();
       const persistPromise = persistExternalStorage(file.id);
       history.length = 0;
       await loadDocument(file);
@@ -1065,6 +1175,11 @@ export function createApp({ mountEl, viewers = [] }) {
       case 'open_folder':
         await chooseFolder();
         break;
+      case 'recent': {
+        const chosen = await showRecentDialog(recentEntries);
+        if (chosen) await openRecent(chosen);
+        break;
+      }
       case 'save_as':
         if (session.readOnly) await saveCopy();
         else if (session.isUntitled) await saveDocument();
@@ -1235,46 +1350,109 @@ export function createApp({ mountEl, viewers = [] }) {
     }
   }
 
-  async function reopenPending() {
-    const pending = pendingReopen;
-    if (!pending) return;
-    if (pending.kind === 'folder') {
-      const status = await workspace.restoreFolderFromHandle(pending.handle, { request: true });
-      if (status === 'restored') {
-        pendingReopen = null;
-        syncWelcomeButtons();
-        await restoreRestoredWorkspace();
+  async function openRecent(id) {
+    const item = recentEntries.find((entry) => entry && entry.id === id);
+    if (!item) return;
+    if (!(await confirmDiscard())) return;
+    if (item.kind === 'folder') {
+      if (item.handle) {
+        const status = await workspace.restoreFolderFromHandle(item.handle, { request: true });
+        if (status === 'restored') {
+          await clearExternalFileHandle();
+          await clearExternalFileSnapshot();
+          await persistWorkspaceStorage();
+          sidebarOpen = window.innerWidth >= MOBILE_BREAKPOINT;
+          await restoreRestoredWorkspace();
+          renderChrome();
+          return;
+        }
+        recentEntries = await removeRecentEntry(id);
+        renderWelcomeRecents();
+        showToast('Folder permission was not granted.');
         return;
       }
-      pendingReopen = null;
-      syncWelcomeButtons();
-      void clearWorkspaceHandle();
-      showToast('Folder permission was not granted.');
-    } else if (pending.kind === 'file') {
-      const res = await workspace.restoreFileFromHandle(pending.handle, { request: true });
-      pendingReopen = null;
-      syncWelcomeButtons();
-      if (res.status === 'restored' && res.doc) {
-        await loadDocument(res.doc, { initialMode: savedSession.lastMode });
-        await offerDraftRecovery();
-      } else {
-        void clearExternalFileHandle();
-        showToast('File permission was not granted.');
+      const folderSnapshot =
+        item.snapshot || (item.hasSnapshot ? await loadRecentSnapshot(item.id) : null);
+      if (folderSnapshot) {
+        const status = workspace.restoreFolderFromSnapshot(folderSnapshot);
+        if (status === 'restored') {
+          await clearExternalFileHandle();
+          await clearExternalFileSnapshot();
+          await persistWorkspaceStorage({ reuseSnapshot: true });
+          sidebarOpen = window.innerWidth >= MOBILE_BREAKPOINT;
+          await restoreRestoredWorkspace();
+          renderChrome();
+          return;
+        }
       }
+      recentEntries = await removeRecentEntry(id);
+      renderWelcomeRecents();
+      showToast('Could not reopen the folder.');
+    } else if (item.kind === 'file') {
+      if (item.handle) {
+        const res = await workspace.restoreFileFromHandle(item.handle, { request: true });
+        if (res.status === 'restored' && res.doc) {
+          await persistExternalStorage(res.doc.id);
+          history.length = 0;
+          await loadDocument(res.doc, { initialMode: savedSession.lastMode });
+          if (window.innerWidth < MOBILE_BREAKPOINT) {
+            sidebarOpen = false;
+            renderChrome();
+          }
+          await offerDraftRecovery();
+          return;
+        }
+        recentEntries = await removeRecentEntry(id);
+        renderWelcomeRecents();
+        showToast('File permission was not granted.');
+        return;
+      }
+      const fileSnapshot =
+        item.snapshot || (item.hasSnapshot ? await loadRecentSnapshot(item.id) : null);
+      if (fileSnapshot) {
+        const res = await workspace.restoreFileFromSnapshot(fileSnapshot);
+        if (res.status === 'restored' && res.doc) {
+          await persistExternalStorage(res.doc.id, { reuseName: fileSnapshot.name });
+          history.length = 0;
+          await loadDocument(res.doc, { initialMode: savedSession.lastMode });
+          if (window.innerWidth < MOBILE_BREAKPOINT) {
+            sidebarOpen = false;
+            renderChrome();
+          }
+          await offerDraftRecovery();
+          return;
+        }
+      }
+      recentEntries = await removeRecentEntry(id);
+      renderWelcomeRecents();
+      showToast('Could not reopen the file.');
     }
   }
 
   async function bootSession() {
+    recentEntries = await loadRecents();
+    renderWelcomeRecents();
+
     const dirHandle = await loadWorkspaceHandle();
     if (dirHandle) {
       const status = await workspace.restoreFolderFromHandle(dirHandle, { request: false });
       if (status === 'restored') {
+        recentEntries = await addRecentEntry({
+          kind: 'folder',
+          name: dirHandle.name,
+          handle: dirHandle,
+        });
+        renderWelcomeRecents();
         await restoreRestoredWorkspace();
         return;
       }
       if (status === 'needs-permission') {
-        pendingReopen = { kind: 'folder', handle: dirHandle, name: dirHandle.name };
-        syncWelcomeButtons();
+        recentEntries = await addRecentEntry({
+          kind: 'folder',
+          name: dirHandle.name,
+          handle: dirHandle,
+        });
+        renderWelcomeRecents();
         return;
       }
       void clearWorkspaceHandle();
@@ -1284,6 +1462,13 @@ export function createApp({ mountEl, viewers = [] }) {
     if (workspaceSnapshot) {
       const status = workspace.restoreFolderFromSnapshot(workspaceSnapshot);
       if (status === 'restored') {
+        // Already stored: only move it to the top of the recents (no 27 MB rewrite).
+        recentEntries = await addRecentEntry({
+          kind: 'folder',
+          name: workspaceSnapshot.name,
+          hasSnapshot: true,
+        });
+        renderWelcomeRecents();
         await restoreRestoredWorkspace();
         return;
       }
@@ -1294,13 +1479,23 @@ export function createApp({ mountEl, viewers = [] }) {
     if (fileHandle) {
       const res = await workspace.restoreFileFromHandle(fileHandle, { request: false });
       if (res.status === 'restored' && res.doc) {
+        recentEntries = await addRecentEntry({
+          kind: 'file',
+          name: fileHandle.name,
+          handle: fileHandle,
+        });
+        renderWelcomeRecents();
         await loadDocument(res.doc, { initialMode: savedSession.lastMode });
         await offerDraftRecovery();
         return;
       }
       if (res.status === 'needs-permission') {
-        pendingReopen = { kind: 'file', handle: fileHandle, name: fileHandle.name };
-        syncWelcomeButtons();
+        recentEntries = await addRecentEntry({
+          kind: 'file',
+          name: fileHandle.name,
+          handle: fileHandle,
+        });
+        renderWelcomeRecents();
         return;
       }
       void clearExternalFileHandle();
@@ -1310,6 +1505,12 @@ export function createApp({ mountEl, viewers = [] }) {
     if (fileSnapshot) {
       const res = await workspace.restoreFileFromSnapshot(fileSnapshot);
       if (res.status === 'restored' && res.doc) {
+        recentEntries = await addRecentEntry({
+          kind: 'file',
+          name: fileSnapshot.name,
+          hasSnapshot: true,
+        });
+        renderWelcomeRecents();
         await loadDocument(res.doc, { initialMode: savedSession.lastMode });
         await offerDraftRecovery();
         return;
@@ -1327,7 +1528,9 @@ export function createApp({ mountEl, viewers = [] }) {
     rememberPosition();
     writeDraftNow();
     persistSessionNow();
-    if (hasActiveDoc && session.isDirty) {
+    // Unsaved text, or a workspace copy still being written: ask before leaving. Browsers
+    // show their own generic message; a custom text is not allowed.
+    if ((hasActiveDoc && session.isDirty) || savingCount > 0) {
       ev.preventDefault();
       ev.returnValue = '';
     }
@@ -1366,9 +1569,12 @@ export function createApp({ mountEl, viewers = [] }) {
   }
   document.addEventListener('visibilitychange', onVisibilityChange);
 
-  syncWelcomeButtons();
+  renderWelcomeRecents();
   renderChrome();
-  void bootSession();
+  void bootSession().finally(() => {
+    booting = false;
+    renderChrome();
+  });
 
   return {
     destroy() {
