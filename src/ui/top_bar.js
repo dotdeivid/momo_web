@@ -125,14 +125,14 @@ export function createTopBar({
     const openSubmenu = [
       { id: 'open_file', label: 'File' },
       { id: 'open_folder', label: 'Folder' },
+      recents.length > 0
+        ? {
+            id: 'recents',
+            label: 'Recents',
+            submenu: [recents.map((r) => ({ id: `recent:${r.id}`, label: r.name }))],
+          }
+        : { id: 'recents', label: 'Recents', disabled: true },
     ];
-    if (recents.length > 0) {
-      openSubmenu.push({
-        id: 'recents',
-        label: 'Recents',
-        submenu: [recents.map((r) => ({ id: `recent:${r.id}`, label: r.name }))],
-      });
-    }
     openPopupMenu({
       anchor: menuBtn,
       alignRight: true,

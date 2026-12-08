@@ -126,24 +126,38 @@ export function clearExternalFileSnapshot() {
   return deleteHandle(EXTERNAL_SNAPSHOT_KEY);
 }
 
+const RECENT_SNAPSHOT_PREFIX = 'recent_snapshot:';
+
 export async function loadRecents() {
   const list = await getHandle(RECENTS_KEY);
   return Array.isArray(list) ? list : [];
+}
+
+export function loadRecentSnapshot(id) {
+  return id ? getHandle(`${RECENT_SNAPSHOT_PREFIX}${id}`) : Promise.resolve(null);
 }
 
 export async function addRecentEntry({ kind, name, handle = null, snapshot = null }) {
   if (!name || (kind !== 'folder' && kind !== 'file')) return loadRecents();
   const id = `${kind}:${name}`;
   const current = await loadRecents();
+  if (snapshot) {
+    await putHandle(`${RECENT_SNAPSHOT_PREFIX}${id}`, snapshot);
+  }
   const entry = {
     id,
     kind,
     name,
     openedAt: Date.now(),
     handle,
-    snapshot,
+    hasSnapshot: Boolean(snapshot),
   };
-  const next = [entry, ...current.filter((item) => item && item.id !== id)].slice(0, MAX_RECENTS);
+  const deduped = [entry, ...current.filter((item) => item && item.id !== id)];
+  const next = deduped.slice(0, MAX_RECENTS);
+  const evicted = deduped.slice(MAX_RECENTS);
+  for (const old of evicted) {
+    if (old && old.id) void deleteHandle(`${RECENT_SNAPSHOT_PREFIX}${old.id}`);
+  }
   await putHandle(RECENTS_KEY, next);
   return next;
 }
@@ -151,6 +165,9 @@ export async function addRecentEntry({ kind, name, handle = null, snapshot = nul
 export async function removeRecentEntry(id) {
   const current = await loadRecents();
   const next = current.filter((item) => item && item.id !== id);
-  await putHandle(RECENTS_KEY, next);
+  await Promise.all([
+    putHandle(RECENTS_KEY, next),
+    deleteHandle(`${RECENT_SNAPSHOT_PREFIX}${id}`),
+  ]);
   return next;
 }

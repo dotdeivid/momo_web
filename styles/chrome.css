@@ -26,6 +26,13 @@
   font-family: var(--font-ui);
   z-index: 30;
   overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sidebar input {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .sidebar.collapsed {
@@ -148,6 +155,9 @@
   padding: 9px 12px 9px 16px;
   text-align: left;
   border-radius: 0;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .sidebar-row:hover {

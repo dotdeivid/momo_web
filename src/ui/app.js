@@ -13,6 +13,7 @@ import {
   clearWorkspaceSnapshot,
   loadExternalFileHandle,
   loadExternalFileSnapshot,
+  loadRecentSnapshot,
   loadRecents,
   loadWorkspaceHandle,
   loadWorkspaceSnapshot,
@@ -1331,8 +1332,10 @@ export function createApp({ mountEl, viewers = [] }) {
         showToast('Folder permission was not granted.');
         return;
       }
-      if (item.snapshot) {
-        const status = workspace.restoreFolderFromSnapshot(item.snapshot);
+      const folderSnapshot =
+        item.snapshot || (item.hasSnapshot ? await loadRecentSnapshot(item.id) : null);
+      if (folderSnapshot) {
+        const status = workspace.restoreFolderFromSnapshot(folderSnapshot);
         if (status === 'restored') {
           await clearExternalFileHandle();
           await clearExternalFileSnapshot();
@@ -1365,8 +1368,10 @@ export function createApp({ mountEl, viewers = [] }) {
         showToast('File permission was not granted.');
         return;
       }
-      if (item.snapshot) {
-        const res = await workspace.restoreFileFromSnapshot(item.snapshot);
+      const fileSnapshot =
+        item.snapshot || (item.hasSnapshot ? await loadRecentSnapshot(item.id) : null);
+      if (fileSnapshot) {
+        const res = await workspace.restoreFileFromSnapshot(fileSnapshot);
         if (res.status === 'restored' && res.doc) {
           await persistExternalStorage(res.doc.id);
           history.length = 0;

@@ -110,14 +110,14 @@ export function createSidebar({
     const items = [
       { id: 'file', label: 'File…' },
       { id: 'folder', label: 'Folder…' },
+      recents.length > 0
+        ? {
+            id: 'recents',
+            label: 'Recents',
+            submenu: [recents.map((r) => ({ id: `recent:${r.id}`, label: r.name }))],
+          }
+        : { id: 'recents', label: 'Recents', disabled: true },
     ];
-    if (recents.length > 0) {
-      items.push({
-        id: 'recents',
-        label: 'Recents',
-        submenu: [recents.map((r) => ({ id: `recent:${r.id}`, label: r.name }))],
-      });
-    }
     openPopupMenu({
       anchor: openBtn,
       groups: [items],
