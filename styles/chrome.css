@@ -676,6 +676,16 @@
   color: var(--disabled);
 }
 
+.momo-menu-label {
+  flex: 1;
+}
+
+.momo-menu-chevron {
+  display: inline-flex;
+  margin-left: 16px;
+  color: var(--muted);
+}
+
 .momo-menu-divider {
   height: 1px;
   margin: 4px 0;

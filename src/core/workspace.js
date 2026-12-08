@@ -828,6 +828,124 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     return item && !item.inWorkspace ? item.handle : null;
   }
 
+  const MAX_SNAPSHOT_FILE_BYTES = 25 * 1024 * 1024;
+  const MAX_SNAPSHOT_TOTAL_BYTES = 100 * 1024 * 1024;
+
+  async function toStoredBlob(item) {
+    const file = await getFileObject(item);
+    if (file.size > MAX_SNAPSHOT_FILE_BYTES) return null;
+    const buffer = await file.arrayBuffer();
+    const type = file.type || 'application/octet-stream';
+    const blob = typeof Blob === 'function' ? new Blob([buffer], { type }) : buffer;
+    return {
+      name: item.name,
+      type: file.type || '',
+      lastModified: file.lastModified || 0,
+      size: buffer.byteLength,
+      blob,
+    };
+  }
+
+  function reconstructFile(entry) {
+    const type = entry.type || '';
+    const lastModified = entry.lastModified || 0;
+    if (typeof File === 'function' && entry.blob instanceof Blob) {
+      return new File([entry.blob], entry.name, { type, lastModified });
+    }
+    if (typeof Blob === 'function' && !(entry.blob instanceof Blob)) {
+      const blob = new Blob([entry.blob], { type });
+      return typeof File === 'function' ? new File([blob], entry.name, { type, lastModified }) : blob;
+    }
+    return entry.blob;
+  }
+
+  async function exportSnapshot() {
+    if (!workspaceName) return null;
+    const items = [];
+    let totalBytes = 0;
+    for (const item of files.values()) {
+      if (!item.inWorkspace) continue;
+      try {
+        const stored = await toStoredBlob(item);
+        if (!stored) continue;
+        if (totalBytes + stored.size > MAX_SNAPSHOT_TOTAL_BYTES) break;
+        totalBytes += stored.size;
+        items.push({
+          id: item.id,
+          name: stored.name,
+          folder: item.folder,
+          ext: item.ext,
+          type: stored.type,
+          lastModified: stored.lastModified,
+          blob: stored.blob,
+        });
+      } catch {
+        // Skip unreadable entries.
+      }
+    }
+    return { name: workspaceName, items };
+  }
+
+  function restoreFolderFromSnapshot(snapshot) {
+    if (!snapshot || !snapshot.name || !Array.isArray(snapshot.items) || !snapshot.items.length) {
+      return 'empty';
+    }
+    clearWorkspace();
+    workspaceName = snapshot.name;
+    rootHandle = null;
+    for (const entry of snapshot.items) {
+      if (!entry || !entry.id || !entry.name || !entry.blob) continue;
+      const file = reconstructFile(entry);
+      files.set(entry.id, {
+        id: entry.id,
+        name: entry.name,
+        folder: entry.folder || dirname(entry.id),
+        ext: entry.ext || extensionOf(entry.name),
+        inWorkspace: true,
+        handle: null,
+        file,
+      });
+    }
+    return files.size > 0 ? 'restored' : 'empty';
+  }
+
+  async function exportExternalSnapshot(id) {
+    const item = id ? files.get(id) : null;
+    if (!item || item.inWorkspace) return null;
+    try {
+      const stored = await toStoredBlob(item);
+      if (!stored) return null;
+      return {
+        name: stored.name,
+        type: stored.type,
+        lastModified: stored.lastModified,
+        blob: stored.blob,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function restoreFileFromSnapshot(snapshot) {
+    if (!snapshot || !snapshot.name || !snapshot.blob) return { status: 'empty' };
+    try {
+      const file = reconstructFile(snapshot);
+      const id = `__external_${++syntheticSeq}/${snapshot.name}`;
+      files.set(id, {
+        id,
+        name: snapshot.name,
+        folder: '',
+        ext: extensionOf(snapshot.name),
+        inWorkspace: false,
+        handle: null,
+        file,
+      });
+      return { status: 'restored', doc: await readDocument(id) };
+    } catch {
+      return { status: 'empty' };
+    }
+  }
+
   return {
     get workspaceName() { return workspaceName; },
     get hasWorkspace() { return workspaceName !== null; },
@@ -837,8 +955,12 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     listEntries,
     openFolder,
     restoreFolderFromHandle,
+    exportSnapshot,
+    restoreFolderFromSnapshot,
     openSingleFile,
     restoreFileFromHandle,
+    exportExternalSnapshot,
+    restoreFileFromSnapshot,
     importDataTransfer,
     refreshFromHandle,
     clearWorkspace,

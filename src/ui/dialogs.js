@@ -47,11 +47,26 @@ export function openPopupMenu({ anchor, groups, alignRight = false, onSelect }) 
       btn.type = 'button';
       btn.className = 'momo-menu-item';
       btn.setAttribute('role', 'menuitem');
-      btn.textContent = item.label;
+      if (item.submenu) {
+        const label = document.createElement('span');
+        label.className = 'momo-menu-label';
+        label.textContent = item.label;
+        const chevron = document.createElement('span');
+        chevron.className = 'momo-menu-chevron';
+        chevron.innerHTML = iconSvg('chevron_right', 16);
+        btn.setAttribute('aria-haspopup', 'menu');
+        btn.append(label, chevron);
+      } else {
+        btn.textContent = item.label;
+      }
       if (item.disabled) btn.disabled = true;
       if (item.style) Object.assign(btn.style, item.style);
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        if (item.submenu) {
+          openPopupMenu({ anchor, groups: item.submenu, alignRight, onSelect });
+          return;
+        }
         closePopupMenu();
         onSelect(item.id);
       });

@@ -7,11 +7,17 @@ import { appearanceCssVars, clampTextScale, fontById, styleById, themeById } fro
 import { createDocumentSession } from '../core/document_session.js';
 import {
   clearExternalFileHandle,
+  clearExternalFileSnapshot,
   clearWorkspaceHandle,
+  clearWorkspaceSnapshot,
   loadExternalFileHandle,
+  loadExternalFileSnapshot,
   loadWorkspaceHandle,
+  loadWorkspaceSnapshot,
   saveExternalFileHandle,
+  saveExternalFileSnapshot,
   saveWorkspaceHandle,
+  saveWorkspaceSnapshot,
 } from '../core/handle_store.js';
 import * as MarkdownFormat from '../core/markdown_format.js';
 import { createSettingsStore } from '../core/storage.js';
@@ -322,9 +328,6 @@ export function createApp({ mountEl, viewers = [] }) {
     onOpenFile() {
       void openSingleFile();
     },
-    onCloseFolder() {
-      void closeFolder();
-    },
     onRefresh() {
       void refreshWorkspace({ notify: true });
     },
@@ -387,7 +390,6 @@ export function createApp({ mountEl, viewers = [] }) {
     const hideBars = barsHidden && hasActiveDoc && previewing;
     topBar.update({
       hasDoc: hasActiveDoc,
-      hasFolder: workspace.hasWorkspace,
       hasHistory: history.length > 0,
       fileName: session.name,
       dirty: session.isDirty,
@@ -583,13 +585,42 @@ export function createApp({ mountEl, viewers = [] }) {
     requestAnimationFrame(() => editorView.focus());
   }
 
+  async function persistWorkspaceStorage() {
+    const rootHandle = workspace.getRootHandle();
+    if (rootHandle) {
+      await Promise.all([saveWorkspaceHandle(rootHandle), clearWorkspaceSnapshot()]);
+      return;
+    }
+    await clearWorkspaceHandle();
+    if (!workspace.hasWorkspace) {
+      await clearWorkspaceSnapshot();
+      return;
+    }
+    const snapshot = await workspace.exportSnapshot();
+    if (snapshot) await saveWorkspaceSnapshot(snapshot);
+  }
+
+  async function persistExternalStorage(fileId) {
+    const handle = workspace.getExternalHandle(fileId);
+    if (handle) {
+      await Promise.all([saveExternalFileHandle(handle), clearExternalFileSnapshot()]);
+      return;
+    }
+    await clearExternalFileHandle();
+    const snapshot = await workspace.exportExternalSnapshot(fileId);
+    if (snapshot) await saveExternalFileSnapshot(snapshot);
+  }
+
   async function chooseFolder() {
     const picked = await workspace.openFolder();
     if (!picked) return;
     pendingReopen = null;
     syncWelcomeButtons();
-    void saveWorkspaceHandle(workspace.getRootHandle());
-    void clearExternalFileHandle();
+    const persistPromise = Promise.all([
+      persistWorkspaceStorage(),
+      clearExternalFileHandle(),
+      clearExternalFileSnapshot(),
+    ]);
     entries = workspace.listEntries();
     currentFolder = '';
     sidebarOpen = true;
@@ -601,12 +632,14 @@ export function createApp({ mountEl, viewers = [] }) {
         if (window.innerWidth < MOBILE_BREAKPOINT) sidebarOpen = false;
         persistSessionNow();
         renderChrome();
+        await persistPromise;
         return;
       }
     } else if (hasActiveDoc && session.mode === 'preview') {
       preview.render(session.text, { force: true });
     }
     renderChrome();
+    await persistPromise;
   }
 
   async function addToWorkspace(asFolder) {
@@ -619,6 +652,7 @@ export function createApp({ mountEl, viewers = [] }) {
       if (!added) return;
       entries = workspace.listEntries();
       renderChrome();
+      if (!workspace.getRootHandle()) void persistWorkspaceStorage();
       const filesLabel = added.files === 1 ? '1 file' : `${added.files} files`;
       showToast(
         asFolder
@@ -652,27 +686,6 @@ export function createApp({ mountEl, viewers = [] }) {
     }
   }
 
-  async function closeFolder() {
-    if (!(await confirmDiscard())) return;
-    rememberPosition();
-    resetImages();
-    laser.clear();
-    workspace.clearWorkspace();
-    pendingReopen = null;
-    syncWelcomeButtons();
-    void clearWorkspaceHandle();
-    void clearExternalFileHandle();
-    store.clearDraft();
-    store.clearWorkspaceSession();
-    entries = null;
-    currentFolder = '';
-    history.length = 0;
-    hasActiveDoc = false;
-    session.newDocument();
-    closeFind();
-    renderChrome();
-  }
-
   async function openSingleFile() {
     if (!(await confirmDiscard())) return;
     try {
@@ -680,12 +693,13 @@ export function createApp({ mountEl, viewers = [] }) {
       if (!file) return;
       pendingReopen = null;
       syncWelcomeButtons();
-      void saveExternalFileHandle(workspace.getExternalHandle(file.id));
+      const persistPromise = persistExternalStorage(file.id);
       history.length = 0;
       await loadDocument(file);
       if (window.innerWidth < MOBILE_BREAKPOINT) sidebarOpen = false;
       persistSessionNow();
       renderChrome();
+      await persistPromise;
     } catch (err) {
       showToast(err?.message || 'Could not open the file.');
     }
@@ -1051,9 +1065,6 @@ export function createApp({ mountEl, viewers = [] }) {
       case 'open_folder':
         await chooseFolder();
         break;
-      case 'close_folder':
-        await closeFolder();
-        break;
       case 'save_as':
         if (session.readOnly) await saveCopy();
         else if (session.isUntitled) await saveDocument();
@@ -1121,12 +1132,22 @@ export function createApp({ mountEl, viewers = [] }) {
         entries = res.entries;
         currentFolder = '';
         sidebarOpen = true;
+        const persistPromise = Promise.all([
+          persistWorkspaceStorage(),
+          clearExternalFileHandle(),
+          clearExternalFileSnapshot(),
+        ]);
         const firstMd = entries?.find((e) => !findViewerForExtension(viewers, e.ext));
         if (firstMd) await openById(firstMd.id);
+        persistSessionNow();
         renderChrome();
+        await persistPromise;
       } else if (res.ids.length > 0) {
         history.length = 0;
+        const persistPromise = persistExternalStorage(res.ids[0]);
         await openById(res.ids[0]);
+        persistSessionNow();
+        await persistPromise;
       }
     } catch {
       showToast('Could not read the dropped files.');
@@ -1191,6 +1212,17 @@ export function createApp({ mountEl, viewers = [] }) {
     renderChrome();
 
     const targetId = savedSession.lastFileId;
+    if (targetId && targetId.startsWith('__external_')) {
+      const extSnap = await loadExternalFileSnapshot();
+      if (extSnap) {
+        const res = await workspace.restoreFileFromSnapshot(extSnap);
+        if (res.status === 'restored' && res.doc) {
+          await loadDocument(res.doc, { initialMode: savedSession.lastMode });
+          await offerDraftRecovery();
+          return;
+        }
+      }
+    }
     const targetEntry = targetId && (entries || []).find((e) => e.id === targetId);
     if (targetEntry && !findViewerForExtension(viewers, targetEntry.ext)) {
       await openById(targetEntry.id, { initialMode: savedSession.lastMode });
@@ -1248,6 +1280,16 @@ export function createApp({ mountEl, viewers = [] }) {
       void clearWorkspaceHandle();
     }
 
+    const workspaceSnapshot = await loadWorkspaceSnapshot();
+    if (workspaceSnapshot) {
+      const status = workspace.restoreFolderFromSnapshot(workspaceSnapshot);
+      if (status === 'restored') {
+        await restoreRestoredWorkspace();
+        return;
+      }
+      void clearWorkspaceSnapshot();
+    }
+
     const fileHandle = await loadExternalFileHandle();
     if (fileHandle) {
       const res = await workspace.restoreFileFromHandle(fileHandle, { request: false });
@@ -1262,6 +1304,17 @@ export function createApp({ mountEl, viewers = [] }) {
         return;
       }
       void clearExternalFileHandle();
+    }
+
+    const fileSnapshot = await loadExternalFileSnapshot();
+    if (fileSnapshot) {
+      const res = await workspace.restoreFileFromSnapshot(fileSnapshot);
+      if (res.status === 'restored' && res.doc) {
+        await loadDocument(res.doc, { initialMode: savedSession.lastMode });
+        await offerDraftRecovery();
+        return;
+      }
+      void clearExternalFileSnapshot();
     }
 
     const draft = store.getDraft();
