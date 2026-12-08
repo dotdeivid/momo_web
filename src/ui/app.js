@@ -34,6 +34,7 @@ import {
   askUnsavedChanges,
   confirmClear,
   confirmDelete,
+  openPopupMenu,
   showAboutDialog,
   showThemeDialog,
 } from './dialogs.js';
@@ -141,14 +142,13 @@ export function createApp({ mountEl, viewers = [] }) {
     <div class="welcome-inner">
       <h1 class="welcome-title">Momo</h1>
       <p class="welcome-sub">A quiet Markdown reader and editor in your browser. Open a local folder or file to read with KaTeX math, Mermaid diagrams and VS Code styling.</p>
+      <div class="welcome-actions">
+        <button type="button" class="btn-primary" data-welcome="open">Open folder or file</button>
+        <button type="button" class="btn-text" data-welcome="new">New document</button>
+      </div>
       <div class="welcome-recents" hidden>
         <h2 class="welcome-recents-title">Recents</h2>
         <div class="welcome-recents-list"></div>
-      </div>
-      <div class="welcome-actions">
-        <button type="button" class="btn-primary" data-welcome="folder">Open folder</button>
-        <button type="button" class="btn-text" data-welcome="file">Open file</button>
-        <button type="button" class="btn-text" data-welcome="new">New document</button>
       </div>
       <p class="welcome-note">Local-only: files are read in your browser memory and are never uploaded to any server. Drop a folder or .md file anywhere.</p>
     </div>
@@ -359,9 +359,21 @@ export function createApp({ mountEl, viewers = [] }) {
     const btn = ev.target.closest('[data-welcome]');
     if (!btn) return;
     const action = btn.getAttribute('data-welcome');
-    if (action === 'folder') void chooseFolder();
-    else if (action === 'file') void openSingleFile();
-    else if (action === 'new') void startNewDocument();
+    if (action === 'open') {
+      openPopupMenu({
+        anchor: btn,
+        groups: [
+          [
+            { id: 'folder', label: 'Folder…' },
+            { id: 'file', label: 'File…' },
+          ],
+        ],
+        onSelect: (id) => {
+          if (id === 'folder') void chooseFolder();
+          else if (id === 'file') void openSingleFile();
+        },
+      });
+    } else if (action === 'new') void startNewDocument();
   });
 
   const recentsWrap = welcomeView.querySelector('.welcome-recents');
@@ -409,10 +421,13 @@ export function createApp({ mountEl, viewers = [] }) {
   function renderChrome() {
     const previewing = session.mode === 'preview';
     const editing = hasActiveDoc && !previewing;
+    const hasContent = workspace.hasWorkspace || hasActiveDoc;
 
     welcomeView.hidden = hasActiveDoc;
     editorView.el.hidden = !editing;
     previewScroll.hidden = !(hasActiveDoc && previewing);
+    sidebar.el.hidden = !hasContent;
+    sidebar.scrimEl.hidden = !hasContent;
 
     formatTop.setVisible(editing);
     formatBottom.setVisible(editing);
@@ -421,6 +436,7 @@ export function createApp({ mountEl, viewers = [] }) {
     const hideBars = barsHidden && hasActiveDoc && previewing;
     topBar.update({
       hasDoc: hasActiveDoc,
+      canShowSidebar: hasContent,
       hasHistory: history.length > 0,
       fileName: session.name,
       dirty: session.isDirty,
@@ -445,7 +461,7 @@ export function createApp({ mountEl, viewers = [] }) {
       outsideWorkspace: hasActiveDoc && workspace.hasWorkspace && !workspace.isInWorkspace(session.id),
       canManage: workspace.canManageFiles(),
       canRefresh: workspace.hasWritableFolder,
-      open: sidebarOpen,
+      open: hasContent && sidebarOpen,
     });
   }
 
@@ -1305,11 +1321,9 @@ export function createApp({ mountEl, viewers = [] }) {
           await clearExternalFileHandle();
           await clearExternalFileSnapshot();
           await persistWorkspaceStorage();
+          sidebarOpen = window.innerWidth >= MOBILE_BREAKPOINT;
           await restoreRestoredWorkspace();
-          if (window.innerWidth < MOBILE_BREAKPOINT) {
-            sidebarOpen = false;
-            renderChrome();
-          }
+          renderChrome();
           return;
         }
         recentEntries = await removeRecentEntry(id);
@@ -1323,11 +1337,9 @@ export function createApp({ mountEl, viewers = [] }) {
           await clearExternalFileHandle();
           await clearExternalFileSnapshot();
           await persistWorkspaceStorage();
+          sidebarOpen = window.innerWidth >= MOBILE_BREAKPOINT;
           await restoreRestoredWorkspace();
-          if (window.innerWidth < MOBILE_BREAKPOINT) {
-            sidebarOpen = false;
-            renderChrome();
-          }
+          renderChrome();
           return;
         }
       }
@@ -1381,6 +1393,12 @@ export function createApp({ mountEl, viewers = [] }) {
     if (dirHandle) {
       const status = await workspace.restoreFolderFromHandle(dirHandle, { request: false });
       if (status === 'restored') {
+        recentEntries = await addRecentEntry({
+          kind: 'folder',
+          name: dirHandle.name,
+          handle: dirHandle,
+        });
+        renderWelcomeRecents();
         await restoreRestoredWorkspace();
         return;
       }
@@ -1400,6 +1418,12 @@ export function createApp({ mountEl, viewers = [] }) {
     if (workspaceSnapshot) {
       const status = workspace.restoreFolderFromSnapshot(workspaceSnapshot);
       if (status === 'restored') {
+        recentEntries = await addRecentEntry({
+          kind: 'folder',
+          name: workspaceSnapshot.name,
+          snapshot: workspaceSnapshot,
+        });
+        renderWelcomeRecents();
         await restoreRestoredWorkspace();
         return;
       }
@@ -1410,6 +1434,12 @@ export function createApp({ mountEl, viewers = [] }) {
     if (fileHandle) {
       const res = await workspace.restoreFileFromHandle(fileHandle, { request: false });
       if (res.status === 'restored' && res.doc) {
+        recentEntries = await addRecentEntry({
+          kind: 'file',
+          name: fileHandle.name,
+          handle: fileHandle,
+        });
+        renderWelcomeRecents();
         await loadDocument(res.doc, { initialMode: savedSession.lastMode });
         await offerDraftRecovery();
         return;
@@ -1430,6 +1460,12 @@ export function createApp({ mountEl, viewers = [] }) {
     if (fileSnapshot) {
       const res = await workspace.restoreFileFromSnapshot(fileSnapshot);
       if (res.status === 'restored' && res.doc) {
+        recentEntries = await addRecentEntry({
+          kind: 'file',
+          name: fileSnapshot.name,
+          snapshot: fileSnapshot,
+        });
+        renderWelcomeRecents();
         await loadDocument(res.doc, { initialMode: savedSession.lastMode });
         await offerDraftRecovery();
         return;

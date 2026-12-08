@@ -177,6 +177,7 @@ export function createTopBar({
 
   function update({
     hasDoc,
+    canShowSidebar = true,
     hasHistory,
     fileName,
     dirty,
@@ -190,6 +191,7 @@ export function createTopBar({
   }) {
     lastState = { hasDoc, previewing };
     wrap.classList.toggle('hidden', Boolean(hidden));
+    filesBtn.hidden = !canShowSidebar;
     backBtn.hidden = !hasHistory;
     fileNameEl.textContent = hasDoc ? fileName : 'Momo';
     readOnlyBadge.hidden = !hasDoc || !readOnly;
