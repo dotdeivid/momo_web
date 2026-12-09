@@ -531,6 +531,7 @@
 
   #momo-lightbox,
   #momo-laser,
+  #momo-backlinks,
   .preview-content .copy-btn {
     display: none !important;
   }
@@ -574,4 +575,56 @@
   .preview-scroll.laser-active {
     cursor: crosshair;
   }
+}
+
+/* Backlinks: "Linked from" under the document (outside .preview-content). */
+.preview-scroll.has-backlinks .preview-content {
+  padding-bottom: 16px;
+}
+
+#momo-backlinks {
+  margin: 0 auto;
+  width: 100%;
+  max-width: var(--content-max);
+  padding: 12px 20px 96px;
+  border-top: 1px solid var(--divider);
+  font-family: var(--font-body), serif;
+  font-size: calc(var(--body-size) * var(--text-scale));
+  line-height: var(--line-height);
+}
+
+@media (min-width: 600px) {
+  #momo-backlinks {
+    padding: 16px 48px 80px;
+  }
+}
+
+.momo-backlinks-title {
+  margin: 0 0 6px;
+  font-size: 0.8em;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.momo-backlink {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 8px 0;
+  font: inherit;
+  color: var(--link);
+  cursor: pointer;
+}
+
+.momo-backlink-name {
+  display: block;
+}
+
+.momo-backlink-folder {
+  display: block;
+  font-size: 0.8em;
+  color: var(--muted);
 }

@@ -83,6 +83,7 @@ export function createApp({ mountEl, viewers = [] }) {
   let currentFolder = savedSession.currentFolder || '';
   let entries = null;
   let recentEntries = [];
+  let activeBacklinks = [];
   let findOpen = false;
   let laserOn = false;
   let barsHidden = false;
@@ -243,6 +244,10 @@ export function createApp({ mountEl, viewers = [] }) {
           barsHidden = nextHidden;
           renderChrome();
         }
+      },
+      onBacklink(index) {
+        if (index < 0 || index >= activeBacklinks.length) return;
+        void openById(activeBacklinks[index].id, { fromLink: true });
       },
     },
   });
@@ -538,6 +543,26 @@ export function createApp({ mountEl, viewers = [] }) {
     resolvedImages.clear();
     workspace.revokeBlobUrls();
     preview.resetImages();
+    activeBacklinks = [];
+    preview.setBacklinks([]);
+  }
+
+  async function updateBacklinks() {
+    const id = hasActiveDoc ? session.id : null;
+    if (!id || !workspace.hasWorkspace || !workspace.isInWorkspace(id)) {
+      activeBacklinks = [];
+      preview.setBacklinks([]);
+      return;
+    }
+    const gen = docGeneration;
+    try {
+      const found = await workspace.backlinksTo(id);
+      if (gen !== docGeneration) return;
+      activeBacklinks = found;
+      preview.setBacklinks(found.map((e) => ({ name: e.name, folder: e.folder })));
+    } catch {
+      // Leave backlinks hidden on error.
+    }
   }
 
   async function confirmDiscard() {
@@ -599,6 +624,7 @@ export function createApp({ mountEl, viewers = [] }) {
       const savedLine = store.getPosition(file.id);
       requestAnimationFrame(() => editorView.scrollToLine(savedLine));
     }
+    void updateBacklinks();
   }
 
   async function openById(id, { fromLink = false, fromBack = false, initialMode = 'preview' } = {}) {
@@ -961,6 +987,7 @@ export function createApp({ mountEl, viewers = [] }) {
       renderChrome();
       preview.render(session.text);
       requestAnimationFrame(() => preview.scrollToLine(line));
+      void updateBacklinks();
     }
     persistSessionNow();
     if (findOpen) runSearch(findBar.query);
