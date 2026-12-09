@@ -126,11 +126,20 @@ export function createTopBar({
 
   let lastState = {
     hasDoc: false,
+    canFindFiles: false,
     previewing: true,
   };
 
   menuBtn.addEventListener('click', () => {
-    const { hasDoc, previewing } = lastState;
+    const { hasDoc, canFindFiles, previewing } = lastState;
+    const openSubmenu = [
+      { id: 'open_file', label: 'File' },
+      { id: 'open_folder', label: 'Folder' },
+      { id: 'recent', label: 'Recent' },
+    ];
+    if (canFindFiles) {
+      openSubmenu.push({ id: 'find_file', label: 'Find file…' });
+    }
     openPopupMenu({
       anchor: menuBtn,
       alignRight: true,
@@ -140,13 +149,7 @@ export function createTopBar({
           {
             id: 'open',
             label: 'Open',
-            submenu: [
-              [
-                { id: 'open_file', label: 'File' },
-                { id: 'open_folder', label: 'Folder' },
-                { id: 'recent', label: 'Recent' },
-              ],
-            ],
+            submenu: [openSubmenu],
           },
         ],
         [
@@ -183,6 +186,7 @@ export function createTopBar({
   function update({
     hasDoc,
     canShowSidebar = true,
+    canFindFiles = false,
     hasHistory,
     fileName,
     dirty,
@@ -195,7 +199,7 @@ export function createTopBar({
     previewing,
     hidden,
   }) {
-    lastState = { hasDoc, previewing };
+    lastState = { hasDoc, canFindFiles, previewing };
     wrap.classList.toggle('hidden', Boolean(hidden));
     filesBtn.hidden = !canShowSidebar;
     backBtn.hidden = !hasHistory;
