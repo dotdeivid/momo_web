@@ -14,6 +14,50 @@ const ALERT_TITLES = {
   caution: 'Caution',
 };
 
+// Obsidian callout types, folded into the five GitHub styles.
+const ALERT_ALIASES = {
+  info: 'note',
+  abstract: 'note',
+  summary: 'note',
+  tldr: 'note',
+  todo: 'note',
+  example: 'note',
+  quote: 'note',
+  cite: 'note',
+  hint: 'tip',
+  success: 'tip',
+  check: 'tip',
+  done: 'tip',
+  question: 'important',
+  help: 'important',
+  faq: 'important',
+  attention: 'warning',
+  danger: 'caution',
+  error: 'caution',
+  failure: 'caution',
+  fail: 'caution',
+  missing: 'caution',
+  bug: 'caution',
+};
+
+export function alertKind(marker) {
+  const k = String(marker || '').toLowerCase();
+  return Object.prototype.hasOwnProperty.call(ALERT_TITLES, k) ? k : ALERT_ALIASES[k] || null;
+}
+
+export function parseAlertHeader(content) {
+  const mm = /^\[!([A-Za-z]+)\][-+]?[ \t]*([^\n]*)(?:\n|$)/.exec(String(content || ''));
+  if (!mm) return null;
+  const kind = alertKind(mm[1]);
+  if (!kind) return null;
+  const customTitle = mm[2].trim();
+  return {
+    kind,
+    titleHtml: customTitle ? escapeHtml(customTitle) : ALERT_TITLES[kind],
+    consumedLength: mm[0].length,
+  };
+}
+
 const SVG_OPEN =
   '<svg class="alert-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
 
@@ -170,6 +214,9 @@ function buildMd() {
     }
   });
 
+  // GitHub alerts (> [!NOTE]) and Obsidian callouts (> [!warning] Custom title), rendered
+  // as <div class="markdown-alert markdown-alert-note">. Obsidian's extra types map to the
+  // five GitHub styles; any other marker stays a plain quote.
   m.core.ruler.push('momo_alerts', (state) => {
     const toks = state.tokens;
     for (let i = 0; i < toks.length; i++) {
@@ -177,9 +224,9 @@ function buildMd() {
       const p = toks[i + 1];
       const inl = toks[i + 2];
       if (!p || p.type !== 'paragraph_open' || !inl || inl.type !== 'inline') continue;
-      const mm = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\n|$)/i.exec(inl.content);
-      if (!mm) continue;
-      const kind = mm[1].toLowerCase();
+      const parsed = parseAlertHeader(inl.content);
+      if (!parsed) continue;
+      const { kind, titleHtml, consumedLength } = parsed;
       let depth = 0;
       let close = -1;
       for (let j = i; j < toks.length; j++) {
@@ -190,7 +237,7 @@ function buildMd() {
         }
       }
       if (close < 0) continue;
-      inl.content = inl.content.slice(mm[0].length);
+      inl.content = inl.content.slice(consumedLength);
       const ch = inl.children || [];
       let cut = 0;
       while (cut < ch.length && ch[cut].type !== 'softbreak' && ch[cut].type !== 'hardbreak') cut++;
@@ -203,7 +250,7 @@ function buildMd() {
       toks[i].attrJoin('class', `markdown-alert markdown-alert-${kind}`);
       toks[close].tag = 'div';
       const title = new state.Token('html_block', '', 0);
-      title.content = `<p class="markdown-alert-title">${ALERT_ICONS[kind]}${ALERT_TITLES[kind]}</p>\n`;
+      title.content = `<p class="markdown-alert-title">${ALERT_ICONS[kind]}${titleHtml}</p>\n`;
       toks.splice(i + 1, 0, title);
     }
   });
