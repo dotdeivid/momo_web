@@ -704,10 +704,50 @@ export function createPreviewEngine({ container, scrollContainer, callbacks = {}
       postSearch();
     },
 
+    setBacklinks(items) {
+      let nav = scrollContainer.querySelector('#momo-backlinks');
+      const has = Boolean(items && items.length);
+      scrollContainer.classList.toggle('has-backlinks', has);
+      if (!has) {
+        if (nav) nav.remove();
+        return;
+      }
+      if (!nav) {
+        nav = document.createElement('nav');
+        nav.id = 'momo-backlinks';
+        nav.setAttribute('aria-label', 'Linked from');
+        container.insertAdjacentElement('afterend', nav);
+      }
+      nav.textContent = '';
+      const title = document.createElement('p');
+      title.className = 'momo-backlinks-title';
+      title.textContent = 'Linked from';
+      nav.appendChild(title);
+      items.forEach((item, index) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'momo-backlink';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'momo-backlink-name';
+        nameEl.textContent = item.name;
+        btn.appendChild(nameEl);
+        if (item.folder) {
+          const folderEl = document.createElement('span');
+          folderEl.className = 'momo-backlink-folder';
+          folderEl.textContent = item.folder;
+          btn.appendChild(folderEl);
+        }
+        btn.addEventListener('click', () => callbacks.onBacklink?.(index));
+        nav.appendChild(btn);
+      });
+    },
+
     destroy() {
       container.removeEventListener('click', onClick, true);
       scrollContainer.removeEventListener('scroll', onScroll);
       document.removeEventListener('keydown', onKeyDown);
+      scrollContainer.querySelector('#momo-backlinks')?.remove();
+      scrollContainer.classList.remove('has-backlinks');
       closeLightbox();
     },
   };
