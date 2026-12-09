@@ -691,7 +691,8 @@
   cursor: pointer;
 }
 
-.recent-dialog-row:hover {
+.recent-dialog-row:hover,
+.recent-dialog-row.active {
   background: color-mix(in srgb, var(--text) 6%, transparent);
 }
 

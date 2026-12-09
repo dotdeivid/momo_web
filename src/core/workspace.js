@@ -4,6 +4,8 @@
  * never uploading anything to any server.
  */
 
+import { linksToTarget } from './backlinks.js';
+
 const MAX_TEXT_BYTES = 10 * 1024 * 1024; // 10 MB, matching Android guard.
 const MARKDOWN_EXTS = new Set(['md', 'markdown', 'txt']);
 const IMAGE_MIME = {
@@ -809,6 +811,47 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     return results;
   }
 
+  async function backlinksTo(targetId) {
+    if (!workspaceName || !targetId || !isInWorkspace(targetId)) return [];
+    const target = files.get(targetId);
+    if (!target) return [];
+    const lowerName = target.name.toLowerCase();
+    const lowerEncoded = encodeURIComponent(target.name).toLowerCase();
+    const found = [];
+
+    for (const item of files.values()) {
+      if (!item.inWorkspace || item.id === targetId || !isMarkdownFile(item.name)) continue;
+      try {
+        const file = await getFileObject(item);
+        if (file.size > MAX_TEXT_BYTES) continue;
+        const text = await file.text();
+        const lowerText = text.toLowerCase();
+        if (!lowerText.includes(lowerName) && !lowerText.includes(lowerEncoded)) continue;
+        if (
+          linksToTarget({
+            text,
+            fromId: item.id,
+            targetId,
+            targetName: target.name,
+            resolveMarkdownLink,
+          })
+        ) {
+          found.push({
+            id: item.id,
+            name: item.name,
+            folder: item.folder,
+            ext: item.ext,
+          });
+        }
+      } catch {
+        // Skip unreadable files.
+      }
+    }
+
+    found.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+    return found;
+  }
+
   function isInWorkspace(id) {
     if (!id) return true;
     const item = files.get(id);
@@ -976,6 +1019,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     resolveMarkdownLink,
     revokeBlobUrls,
     searchContent,
+    backlinksTo,
     isInWorkspace,
     canManageFiles,
   };

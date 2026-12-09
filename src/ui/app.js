@@ -39,6 +39,7 @@ import {
   confirmDelete,
   openPopupMenu,
   showAboutDialog,
+  showFindFileDialog,
   showRecentDialog,
   showThemeDialog,
 } from './dialogs.js';
@@ -82,6 +83,7 @@ export function createApp({ mountEl, viewers = [] }) {
   let currentFolder = savedSession.currentFolder || '';
   let entries = null;
   let recentEntries = [];
+  let activeBacklinks = [];
   let findOpen = false;
   let laserOn = false;
   let barsHidden = false;
@@ -242,6 +244,10 @@ export function createApp({ mountEl, viewers = [] }) {
           barsHidden = nextHidden;
           renderChrome();
         }
+      },
+      onBacklink(index) {
+        if (index < 0 || index >= activeBacklinks.length) return;
+        void openById(activeBacklinks[index].id, { fromLink: true });
       },
     },
   });
@@ -449,6 +455,7 @@ export function createApp({ mountEl, viewers = [] }) {
     topBar.update({
       hasDoc: hasActiveDoc,
       canShowSidebar: hasWorkspace,
+      canFindFiles: hasWorkspace,
       hasHistory: history.length > 0,
       fileName: session.name,
       dirty: session.isDirty,
@@ -536,6 +543,26 @@ export function createApp({ mountEl, viewers = [] }) {
     resolvedImages.clear();
     workspace.revokeBlobUrls();
     preview.resetImages();
+    activeBacklinks = [];
+    preview.setBacklinks([]);
+  }
+
+  async function updateBacklinks() {
+    const id = hasActiveDoc ? session.id : null;
+    if (!id || !workspace.hasWorkspace || !workspace.isInWorkspace(id)) {
+      activeBacklinks = [];
+      preview.setBacklinks([]);
+      return;
+    }
+    const gen = docGeneration;
+    try {
+      const found = await workspace.backlinksTo(id);
+      if (gen !== docGeneration) return;
+      activeBacklinks = found;
+      preview.setBacklinks(found.map((e) => ({ name: e.name, folder: e.folder })));
+    } catch {
+      // Leave backlinks hidden on error.
+    }
   }
 
   async function confirmDiscard() {
@@ -597,6 +624,7 @@ export function createApp({ mountEl, viewers = [] }) {
       const savedLine = store.getPosition(file.id);
       requestAnimationFrame(() => editorView.scrollToLine(savedLine));
     }
+    void updateBacklinks();
   }
 
   async function openById(id, { fromLink = false, fromBack = false, initialMode = 'preview' } = {}) {
@@ -959,6 +987,7 @@ export function createApp({ mountEl, viewers = [] }) {
       renderChrome();
       preview.render(session.text);
       requestAnimationFrame(() => preview.scrollToLine(line));
+      void updateBacklinks();
     }
     persistSessionNow();
     if (findOpen) runSearch(findBar.query);
@@ -1180,6 +1209,9 @@ export function createApp({ mountEl, viewers = [] }) {
         if (chosen) await openRecent(chosen);
         break;
       }
+      case 'find_file':
+        await findWorkspaceFile();
+        break;
       case 'save_as':
         if (session.readOnly) await saveCopy();
         else if (session.isUntitled) await saveDocument();
@@ -1269,6 +1301,14 @@ export function createApp({ mountEl, viewers = [] }) {
     }
   });
 
+  async function findWorkspaceFile() {
+    barsHidden = false;
+    renderChrome();
+    if (!workspace.hasWorkspace) return;
+    const picked = await showFindFileDialog(entries || []);
+    if (picked) await openFromSidebar(picked, null);
+  }
+
   document.addEventListener('keydown', (ev) => {
     if (ev.altKey && ev.key === 'ArrowLeft' && history.length) {
       ev.preventDefault();
@@ -1278,7 +1318,10 @@ export function createApp({ mountEl, viewers = [] }) {
     const mod = ev.ctrlKey || ev.metaKey;
     if (!mod) return;
     const key = ev.key.toLowerCase();
-    if (key === 'f' && hasActiveDoc) {
+    if (key === 'o' && workspace.hasWorkspace) {
+      ev.preventDefault();
+      void findWorkspaceFile();
+    } else if (key === 'f' && hasActiveDoc) {
       ev.preventDefault();
       openSearch();
     } else if (key === 'p' && hasActiveDoc) {
