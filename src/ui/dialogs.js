@@ -4,6 +4,7 @@
  */
 
 import { OPEN_SOURCE_LICENSES } from '../config/cdn.js';
+import { searchFiles } from '../core/file_search.js';
 import {
   MAX_TEXT_SCALE,
   MIN_TEXT_SCALE,
@@ -704,6 +705,100 @@ export function showRecentDialog(recents) {
       }
 
       card.append(header, list);
+    },
+  });
+}
+
+export function showFindFileDialog(entries) {
+  return openDialog({
+    maxWidth: 560,
+    onDismissValue: null,
+    build(card, close) {
+      const header = document.createElement('div');
+      header.className = 'dialog-header';
+      const title = document.createElement('h2');
+      title.className = 'dialog-title';
+      title.textContent = 'Find file';
+      header.append(title, makeCloseBtn(() => close(null)));
+
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'momo-underline-input';
+      input.placeholder = 'Type part of a name';
+      input.setAttribute('aria-label', 'Find file');
+      input.style.marginBottom = '8px';
+
+      const list = document.createElement('div');
+      list.className = 'recent-dialog-list';
+
+      let found = [];
+      let selectedIndex = 0;
+
+      function render() {
+        found = searchFiles(entries, input.value);
+        if (selectedIndex >= found.length) selectedIndex = Math.max(0, found.length - 1);
+        list.textContent = '';
+
+        if (!found.length) {
+          const empty = document.createElement('p');
+          empty.className = 'dialog-muted';
+          empty.style.margin = '12px 0';
+          empty.textContent = 'No files match.';
+          list.appendChild(empty);
+          return;
+        }
+
+        found.forEach((entry, idx) => {
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = `recent-dialog-row${idx === selectedIndex ? ' active' : ''}`;
+
+          const textCol = document.createElement('span');
+          textCol.className = 'recent-dialog-text';
+
+          const nameEl = document.createElement('span');
+          nameEl.className = 'recent-dialog-name';
+          nameEl.textContent = entry.name;
+          textCol.appendChild(nameEl);
+
+          if (entry.folder) {
+            const folderEl = document.createElement('span');
+            folderEl.className = 'recent-dialog-kind';
+            folderEl.textContent = entry.folder;
+            textCol.appendChild(folderEl);
+          }
+
+          row.appendChild(textCol);
+          row.addEventListener('click', () => close(entry));
+          list.appendChild(row);
+        });
+      }
+
+      input.addEventListener('input', () => {
+        selectedIndex = 0;
+        render();
+      });
+
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          if (found.length) close(found[selectedIndex] || found[0]);
+        } else if (ev.key === 'ArrowDown' && found.length) {
+          ev.preventDefault();
+          selectedIndex = (selectedIndex + 1) % found.length;
+          render();
+          list.children[selectedIndex]?.scrollIntoView({ block: 'nearest' });
+        } else if (ev.key === 'ArrowUp' && found.length) {
+          ev.preventDefault();
+          selectedIndex = (selectedIndex - 1 + found.length) % found.length;
+          render();
+          list.children[selectedIndex]?.scrollIntoView({ block: 'nearest' });
+        }
+      });
+
+      render();
+      card.append(header, input, list);
+      requestAnimationFrame(() => input.focus());
     },
   });
 }

@@ -39,6 +39,7 @@ import {
   confirmDelete,
   openPopupMenu,
   showAboutDialog,
+  showFindFileDialog,
   showRecentDialog,
   showThemeDialog,
 } from './dialogs.js';
@@ -449,6 +450,7 @@ export function createApp({ mountEl, viewers = [] }) {
     topBar.update({
       hasDoc: hasActiveDoc,
       canShowSidebar: hasWorkspace,
+      canFindFiles: hasWorkspace,
       hasHistory: history.length > 0,
       fileName: session.name,
       dirty: session.isDirty,
@@ -1180,6 +1182,9 @@ export function createApp({ mountEl, viewers = [] }) {
         if (chosen) await openRecent(chosen);
         break;
       }
+      case 'find_file':
+        await findWorkspaceFile();
+        break;
       case 'save_as':
         if (session.readOnly) await saveCopy();
         else if (session.isUntitled) await saveDocument();
@@ -1269,6 +1274,14 @@ export function createApp({ mountEl, viewers = [] }) {
     }
   });
 
+  async function findWorkspaceFile() {
+    barsHidden = false;
+    renderChrome();
+    if (!workspace.hasWorkspace) return;
+    const picked = await showFindFileDialog(entries || []);
+    if (picked) await openFromSidebar(picked, null);
+  }
+
   document.addEventListener('keydown', (ev) => {
     if (ev.altKey && ev.key === 'ArrowLeft' && history.length) {
       ev.preventDefault();
@@ -1278,7 +1291,10 @@ export function createApp({ mountEl, viewers = [] }) {
     const mod = ev.ctrlKey || ev.metaKey;
     if (!mod) return;
     const key = ev.key.toLowerCase();
-    if (key === 'f' && hasActiveDoc) {
+    if (key === 'o' && workspace.hasWorkspace) {
+      ev.preventDefault();
+      void findWorkspaceFile();
+    } else if (key === 'f' && hasActiveDoc) {
       ev.preventDefault();
       openSearch();
     } else if (key === 'p' && hasActiveDoc) {
