@@ -356,23 +356,36 @@ export function createPreviewEngine({ container, scrollContainer, callbacks = {}
       return;
     }
     const q = activeQuery.toLowerCase();
+    const escapedRe = new RegExp(activeQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
     for (const node of collectTextNodes(container)) {
       const text = node.nodeValue;
       const lower = text.toLowerCase();
-      if (lower.length !== text.length) continue;
-      let idx = lower.indexOf(q);
-      if (idx < 0) continue;
+      const ranges = [];
+      if (lower.length === text.length) {
+        let idx = lower.indexOf(q);
+        while (idx >= 0) {
+          ranges.push([idx, idx + q.length]);
+          idx = lower.indexOf(q, idx + q.length);
+        }
+      } else {
+        escapedRe.lastIndex = 0;
+        let m;
+        while ((m = escapedRe.exec(text)) !== null) {
+          if (!m[0].length) break;
+          ranges.push([m.index, m.index + m[0].length]);
+        }
+      }
+      if (!ranges.length) continue;
       const frag = document.createDocumentFragment();
       let last = 0;
-      while (idx >= 0) {
-        if (idx > last) frag.appendChild(document.createTextNode(text.slice(last, idx)));
+      for (const [start, end] of ranges) {
+        if (start > last) frag.appendChild(document.createTextNode(text.slice(last, start)));
         const mk = document.createElement('mark');
         mk.className = 'momo-hit';
-        mk.textContent = text.slice(idx, idx + q.length);
+        mk.textContent = text.slice(start, end);
         frag.appendChild(mk);
         hits.push(mk);
-        last = idx + q.length;
-        idx = lower.indexOf(q, last);
+        last = end;
       }
       if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
       node.parentNode.replaceChild(frag, node);
@@ -491,6 +504,38 @@ export function createPreviewEngine({ container, scrollContainer, callbacks = {}
     document.body.appendChild(box);
   }
 
+  function findHeadingTarget(id) {
+    const esc =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape
+        : (s) => s.replace(/["\\]/g, '\\$&');
+    return (
+      container.querySelector(`[id="${esc(id)}"]`) ||
+      container.querySelector(`[id="${esc(slugify(id))}"]`)
+    );
+  }
+
+  function scrollToAnchor(rawAnchor) {
+    let id = String(rawAnchor || '').replace(/^#/, '');
+    if (!id) {
+      suppressScroll();
+      scrollContainer.scrollTop = 0;
+      return true;
+    }
+    try {
+      id = decodeURIComponent(id);
+    } catch {
+      // Keep raw.
+    }
+    const el = findHeadingTarget(id);
+    if (!el) return false;
+    suppressScroll();
+    const containerTop = scrollContainer.getBoundingClientRect().top;
+    const elTop = el.getBoundingClientRect().top;
+    scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop + elTop - containerTop);
+    return true;
+  }
+
   function onClick(ev) {
     const target = ev.target;
     const input = findAncestor(target, 'input');
@@ -518,22 +563,7 @@ export function createPreviewEngine({ container, scrollContainer, callbacks = {}
       if (href === null) return;
       ev.preventDefault();
       if (href.startsWith('#')) {
-        let id = href.slice(1);
-        try {
-          id = decodeURIComponent(id);
-        } catch {
-          // Keep raw.
-        }
-        const el = id ? document.getElementById(id) : null;
-        if (el) {
-          suppressScroll();
-          const containerTop = scrollContainer.getBoundingClientRect().top;
-          const elTop = el.getBoundingClientRect().top;
-          scrollContainer.scrollTop += elTop - containerTop;
-        } else if (!id) {
-          suppressScroll();
-          scrollContainer.scrollTop = 0;
-        }
+        scrollToAnchor(href.slice(1));
         return;
       }
       callbacks.onLink?.(href);
@@ -663,6 +693,8 @@ export function createPreviewEngine({ container, scrollContainer, callbacks = {}
       const bestTop = best.getBoundingClientRect().top;
       scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop + bestTop - containerTop);
     },
+
+    scrollToAnchor,
 
     topLine() {
       const containerTop = scrollContainer.getBoundingClientRect().top;
