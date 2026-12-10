@@ -53,7 +53,7 @@ export function createImageViewer() {
     id: 'image',
     extensions: IMAGE_VIEWER_EXTENSIONS,
 
-    async open({ entry, readBytes, onToast, onClose }) {
+    async open({ entry, readBytes, onToast, registerClose, onClose }) {
       ensureStylesheet();
 
       let zoom = 1;
@@ -181,6 +181,7 @@ export function createImageViewer() {
         overlay.remove();
         onClose?.();
       }
+      registerClose?.(close);
 
       function onKeyDown(ev) {
         if (ev.key === 'Escape') {

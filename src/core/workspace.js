@@ -211,6 +211,8 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
   const files = new Map();
   // id -> blob URL (revoked on clear or reset)
   const blobUrls = new Map();
+  // id -> { size, lastModified, text, lower }
+  const textCache = new Map();
   let syntheticSeq = 0;
 
   function isListedDoc(name) {
@@ -228,6 +230,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
   function clearWorkspace() {
     revokeBlobUrls();
     files.clear();
+    textCache.clear();
     workspaceName = null;
     rootHandle = null;
   }
@@ -249,6 +252,9 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
         handle: item.handle || null,
         file: item.file || null,
       });
+    }
+    for (const key of textCache.keys()) {
+      if (!files.has(key)) textCache.delete(key);
     }
   }
 
@@ -365,6 +371,9 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
         handle: item.handle || null,
         file: item.file || null,
       });
+    }
+    for (const key of textCache.keys()) {
+      if (!files.has(key)) textCache.delete(key);
     }
   }
 
@@ -511,6 +520,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     const writable = await item.handle.createWritable();
     await writable.write(content);
     await writable.close();
+    textCache.delete(id);
   }
 
   async function createInWorkspace(name, content) {
@@ -522,6 +532,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     await writable.write(content);
     await writable.close();
     const path = normalizePath(name);
+    textCache.delete(path);
     files.set(path, {
       id: path,
       name,
@@ -594,6 +605,8 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     await parentDir.removeEntry(item.name);
     const nextId = item.folder ? `${item.folder}/${newName}` : newName;
     files.delete(id);
+    textCache.delete(id);
+    textCache.delete(nextId);
     files.set(nextId, {
       id: nextId,
       name: newName,
@@ -614,6 +627,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     const parentDir = await getDirectoryHandleForPath(rootHandle, item.folder, false);
     await parentDir.removeEntry(item.name);
     files.delete(id);
+    textCache.delete(id);
   }
 
   async function addToWorkspace({ folderPath = '', asFolder = false } = {}) {
@@ -785,6 +799,38 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     return item && isMarkdownFile(item.name) ? item.id : null;
   }
 
+  function resolveWorkspaceEntry(baseDocId, rawHref) {
+    const item = lookupRelativeFile(baseDocId, rawHref);
+    if (!item) return null;
+    return {
+      id: item.id,
+      name: item.name,
+      folder: item.folder,
+      ext: item.ext,
+      isMarkdown: isMarkdownFile(item.name),
+    };
+  }
+
+  async function getCachedText(item) {
+    if (item.file && textCache.has(item.id)) {
+      const hit = textCache.get(item.id);
+      if (hit.size === item.file.size && hit.lastModified === (item.file.lastModified || 0)) {
+        return hit;
+      }
+    }
+    const file = await getFileObject(item);
+    if (file.size > MAX_TEXT_BYTES) return null;
+    const lastModified = file.lastModified || 0;
+    const hit = textCache.get(item.id);
+    if (hit && hit.size === file.size && hit.lastModified === lastModified) {
+      return hit;
+    }
+    const text = await file.text();
+    const entry = { size: file.size, lastModified, text, lower: text.toLowerCase() };
+    textCache.set(item.id, entry);
+    return entry;
+  }
+
   async function searchContent(query) {
     const q = String(query || '').trim().toLowerCase();
     if (q.length < 3) return [];
@@ -792,16 +838,15 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     for (const item of files.values()) {
       if (!item.inWorkspace || !isMarkdownFile(item.name)) continue;
       try {
-        const file = await getFileObject(item);
-        if (file.size > MAX_TEXT_BYTES) continue;
-        const text = await file.text();
-        const idx = text.toLowerCase().indexOf(q);
+        const cached = await getCachedText(item);
+        if (!cached) continue;
+        const idx = cached.lower.indexOf(q);
         if (idx === -1) continue;
         results.push({
           id: item.id,
           name: item.name,
           folder: item.folder,
-          snippet: buildSnippet(text, idx, q.length),
+          snippet: buildSnippet(cached.text, idx, q.length),
         });
         if (results.length >= 50) break;
       } catch {
@@ -822,14 +867,12 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     for (const item of files.values()) {
       if (!item.inWorkspace || item.id === targetId || !isMarkdownFile(item.name)) continue;
       try {
-        const file = await getFileObject(item);
-        if (file.size > MAX_TEXT_BYTES) continue;
-        const text = await file.text();
-        const lowerText = text.toLowerCase();
-        if (!lowerText.includes(lowerName) && !lowerText.includes(lowerEncoded)) continue;
+        const cached = await getCachedText(item);
+        if (!cached) continue;
+        if (!cached.lower.includes(lowerName) && !cached.lower.includes(lowerEncoded)) continue;
         if (
           linksToTarget({
-            text,
+            text: cached.text,
             fromId: item.id,
             targetId,
             targetName: target.name,
@@ -901,16 +944,33 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     return payload;
   }
 
+  const SNAPSHOT_BATCH_SIZE = 8;
+
   async function exportSnapshot() {
     if (!workspaceName) return null;
+    const workspaceItems = [];
+    for (const item of files.values()) {
+      if (item.inWorkspace) workspaceItems.push(item);
+    }
     const items = [];
     let totalBytes = 0;
-    for (const item of files.values()) {
-      if (!item.inWorkspace) continue;
-      try {
-        const stored = await toStoredBytes(item);
-        if (!stored) continue;
-        if (totalBytes + stored.size > MAX_SNAPSHOT_TOTAL_BYTES) break;
+    for (let i = 0; i < workspaceItems.length; i += SNAPSHOT_BATCH_SIZE) {
+      const batch = workspaceItems.slice(i, i + SNAPSHOT_BATCH_SIZE);
+      const loaded = await Promise.all(
+        batch.map((item) =>
+          toStoredBytes(item)
+            .then((stored) => (stored ? { item, stored } : null))
+            .catch(() => null),
+        ),
+      );
+      let hitLimit = false;
+      for (const entry of loaded) {
+        if (!entry) continue;
+        const { item, stored } = entry;
+        if (totalBytes + stored.size > MAX_SNAPSHOT_TOTAL_BYTES) {
+          hitLimit = true;
+          break;
+        }
         totalBytes += stored.size;
         items.push({
           id: item.id,
@@ -921,9 +981,8 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
           lastModified: stored.lastModified,
           bytes: stored.bytes,
         });
-      } catch {
-        // Skip unreadable entries.
       }
+      if (hitLimit) break;
     }
     return { name: workspaceName, items };
   }
@@ -1017,6 +1076,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     importImage,
     resolveImageUrl,
     resolveMarkdownLink,
+    resolveWorkspaceEntry,
     revokeBlobUrls,
     searchContent,
     backlinksTo,

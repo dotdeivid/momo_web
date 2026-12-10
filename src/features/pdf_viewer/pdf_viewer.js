@@ -69,7 +69,16 @@ export function createPdfViewer() {
     id: 'pdf',
     extensions: new Set(['pdf']),
 
-    async open({ entry, readBytes, getAppearance, isOriginal, setOriginal, onToast, onClose }) {
+    async open({
+      entry,
+      readBytes,
+      getAppearance,
+      isOriginal,
+      setOriginal,
+      onToast,
+      registerClose,
+      onClose,
+    }) {
       ensureStylesheet();
 
       let original = isOriginal(entry.id);
@@ -77,6 +86,7 @@ export function createPdfViewer() {
       let pdfDoc = null;
       let observer = null;
       let resizeObserver = null;
+      let wheelZoomTimer = null;
       let closed = false;
       const renderedKeys = new Map(); // pageIndex -> renderKey
 
@@ -190,6 +200,11 @@ export function createPdfViewer() {
           const page = await pdfDoc.getPage(pageIndex + 1);
           if (closed || renderedKeys.get(pageIndex) !== key) return;
           const baseVp = page.getViewport({ scale: 1 });
+          const actualRatio = baseVp.height / baseVp.width;
+          if (Math.abs(actualRatio - Number(slot.dataset.ratio || '1.414')) > 0.005) {
+            slot.dataset.ratio = String(actualRatio);
+            slot.style.height = `${Math.round(width * actualRatio)}px`;
+          }
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           const scale = (width / baseVp.width) * dpr;
           const viewport = page.getViewport({ scale });
@@ -244,6 +259,10 @@ export function createPdfViewer() {
       function close() {
         if (closed) return;
         closed = true;
+        if (wheelZoomTimer !== null) {
+          clearTimeout(wheelZoomTimer);
+          wheelZoomTimer = null;
+        }
         document.removeEventListener('keydown', onKeyDown);
         observer?.disconnect();
         resizeObserver?.disconnect();
@@ -251,6 +270,7 @@ export function createPdfViewer() {
         overlay.remove();
         onClose?.();
       }
+      registerClose?.(close);
 
       function onKeyDown(ev) {
         if (ev.key === 'Escape') {
@@ -294,8 +314,15 @@ export function createPdfViewer() {
           if (!ev.ctrlKey && !ev.metaKey) return;
           ev.preventDefault();
           const delta = ev.deltaY < 0 ? 0.15 : -0.15;
-          zoom = Math.max(0.6, Math.min(3.0, Math.round((zoom + delta) * 100) / 100));
-          rerenderVisible();
+          const nextZoom = Math.max(0.6, Math.min(3.0, Math.round((zoom + delta) * 100) / 100));
+          if (nextZoom === zoom) return;
+          zoom = nextZoom;
+          layoutSlots();
+          if (wheelZoomTimer !== null) clearTimeout(wheelZoomTimer);
+          wheelZoomTimer = setTimeout(() => {
+            wheelZoomTimer = null;
+            if (!closed) rerenderVisible();
+          }, 100);
         },
         { passive: false },
       );
@@ -326,14 +353,19 @@ export function createPdfViewer() {
           { root: scroll, rootMargin: '300px 0px' },
         );
 
-        for (let i = 0; i < pdfDoc.numPages; i++) {
-          const p = await pdfDoc.getPage(i + 1);
+        let defaultRatio = 1.414;
+        if (pdfDoc.numPages > 0) {
+          const firstPage = await pdfDoc.getPage(1);
           if (closed) return;
-          const vp = p.getViewport({ scale: 1 });
+          const firstVp = firstPage.getViewport({ scale: 1 });
+          defaultRatio = firstVp.height / firstVp.width;
+        }
+
+        for (let i = 0; i < pdfDoc.numPages; i++) {
           const slot = document.createElement('div');
           slot.className = 'pdf-page-slot';
           slot.dataset.pageIndex = String(i);
-          slot.dataset.ratio = String(vp.height / vp.width);
+          slot.dataset.ratio = String(defaultRatio);
           pagesWrap.appendChild(slot);
           pageSlots.push(slot);
           observer.observe(slot);

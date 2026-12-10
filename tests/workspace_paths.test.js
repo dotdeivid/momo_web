@@ -229,3 +229,75 @@ test('a workspace copy is stored once, and its recent entry does not wait for it
   assert.equal(new TextDecoder().decode((await loadWorkspaceSnapshot()).items[0].bytes), '# O');
   delete globalThis.localStorage;
 });
+
+test('resolveWorkspaceEntry resolves Markdown, PDF and image links and exportSnapshot batches items', async () => {
+  const ws = createWorkspace({ extraExtensions: ['pdf'] });
+  const items = [];
+  for (let i = 1; i <= 12; i++) {
+    items.push({
+      id: `notes/doc-${i}.md`,
+      name: `doc-${i}.md`,
+      folder: 'notes',
+      ext: 'md',
+      type: 'text/markdown',
+      lastModified: 100 + i,
+      bytes: new TextEncoder().encode(`# Doc ${i}\nKeyword alpha-${i}`),
+    });
+  }
+  items.push(
+    {
+      id: 'docs/guide.pdf',
+      name: 'guide.pdf',
+      folder: 'docs',
+      ext: 'pdf',
+      type: 'application/pdf',
+      lastModified: 200,
+      bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+    },
+    {
+      id: 'notes/assets/chart.png',
+      name: 'chart.png',
+      folder: 'notes/assets',
+      ext: 'png',
+      type: 'image/png',
+      lastModified: 300,
+      bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+    },
+  );
+
+  assert.equal(ws.restoreFolderFromSnapshot({ name: 'BigNotes', items }), 'restored');
+
+  const mdEntry = ws.resolveWorkspaceEntry('notes/doc-1.md', 'doc-2.md#heading');
+  assert.deepEqual(mdEntry, {
+    id: 'notes/doc-2.md',
+    name: 'doc-2.md',
+    folder: 'notes',
+    ext: 'md',
+    isMarkdown: true,
+  });
+
+  const pdfEntry = ws.resolveWorkspaceEntry('notes/doc-1.md', '../docs/guide.pdf');
+  assert.deepEqual(pdfEntry, {
+    id: 'docs/guide.pdf',
+    name: 'guide.pdf',
+    folder: 'docs',
+    ext: 'pdf',
+    isMarkdown: false,
+  });
+
+  const imgEntry = ws.resolveWorkspaceEntry('notes/doc-1.md', 'assets/chart.png');
+  assert.equal(imgEntry.id, 'notes/assets/chart.png');
+  assert.equal(imgEntry.isMarkdown, false);
+
+  // Cached content search returns expected matches across repeated queries
+  const hits1 = await ws.searchContent('alpha-11');
+  const hits2 = await ws.searchContent('alpha-11');
+  assert.equal(hits1.length, 1);
+  assert.equal(hits2[0].id, 'notes/doc-11.md');
+
+  // Parallel batched exportSnapshot preserves all 14 items in deterministic order
+  const exported = await ws.exportSnapshot();
+  assert.equal(exported.items.length, 14);
+  assert.equal(exported.items[0].id, 'notes/doc-1.md');
+  assert.equal(exported.items[13].id, 'notes/assets/chart.png');
+});

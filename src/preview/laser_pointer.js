@@ -213,18 +213,31 @@ export function createLaserPointer({ scrollContainer }) {
     }
   }
 
+  let touchGuardAttached = false;
+
+  function setTouchGuard(attach) {
+    if (attach && !touchGuardAttached) {
+      scrollContainer.addEventListener('touchstart', onTouchGuard, { passive: false });
+      scrollContainer.addEventListener('touchmove', onTouchGuard, { passive: false });
+      touchGuardAttached = true;
+    } else if (!attach && touchGuardAttached) {
+      scrollContainer.removeEventListener('touchstart', onTouchGuard);
+      scrollContainer.removeEventListener('touchmove', onTouchGuard);
+      touchGuardAttached = false;
+    }
+  }
+
   scrollContainer.addEventListener('pointerdown', onPointerDown);
   scrollContainer.addEventListener('pointermove', onPointerMove);
   scrollContainer.addEventListener('pointerup', finishStroke);
   scrollContainer.addEventListener('pointercancel', finishStroke);
-  scrollContainer.addEventListener('touchstart', onTouchGuard, { passive: false });
-  scrollContainer.addEventListener('touchmove', onTouchGuard, { passive: false });
   scrollContainer.addEventListener('click', onClickGuard, true);
 
   return {
     setEnabled(next) {
       enabled = Boolean(next);
       scrollContainer.classList.toggle('laser-active', enabled);
+      setTouchGuard(enabled);
       if (!enabled) clear();
     },
     isEnabled() {
@@ -233,14 +246,13 @@ export function createLaserPointer({ scrollContainer }) {
     clear,
     destroy() {
       clear();
+      setTouchGuard(false);
       scrollContainer.classList.remove('laser-active');
       if (svg && svg.parentNode) svg.parentNode.removeChild(svg);
       scrollContainer.removeEventListener('pointerdown', onPointerDown);
       scrollContainer.removeEventListener('pointermove', onPointerMove);
       scrollContainer.removeEventListener('pointerup', finishStroke);
       scrollContainer.removeEventListener('pointercancel', finishStroke);
-      scrollContainer.removeEventListener('touchstart', onTouchGuard);
-      scrollContainer.removeEventListener('touchmove', onTouchGuard);
       scrollContainer.removeEventListener('click', onClickGuard, true);
     },
   };

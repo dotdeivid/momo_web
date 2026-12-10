@@ -29,9 +29,24 @@ export function createEditorView({ onTyping, onAtomicValue }) {
   let hits = [];
   let activeHit = -1;
   let lastBefore = { text: '', start: 0, end: 0 };
+  let backdropRaf = null;
+  let cachedLineHeight = 0;
+  let cachedStyleKey = '';
 
-  function syncBackdrop() {
+  function syncBackdropNow() {
+    if (backdropRaf !== null) {
+      cancelAnimationFrame(backdropRaf);
+      backdropRaf = null;
+    }
     backdrop.innerHTML = renderHighlightedHtml(currentText, hits, activeHit);
+  }
+
+  function scheduleBackdrop() {
+    if (backdropRaf !== null) return;
+    backdropRaf = requestAnimationFrame(() => {
+      backdropRaf = null;
+      backdrop.innerHTML = renderHighlightedHtml(currentText, hits, activeHit);
+    });
   }
 
   function snapshotValue() {
@@ -59,12 +74,12 @@ export function createEditorView({ onTyping, onAtomicValue }) {
       currentText = continued.text;
       textarea.value = continued.text;
       textarea.setSelectionRange(continued.start, continued.end);
-      syncBackdrop();
+      scheduleBackdrop();
       onAtomicValue(continued);
       return;
     }
     currentText = after.text;
-    syncBackdrop();
+    scheduleBackdrop();
     onTyping(after);
   });
 
@@ -72,10 +87,24 @@ export function createEditorView({ onTyping, onAtomicValue }) {
     lastBefore = snapshotValue();
   });
 
+  function onWindowResize() {
+    cachedLineHeight = 0;
+  }
+  window.addEventListener('resize', onWindowResize);
+
   function lineHeightPx() {
+    const styleKey = document.documentElement.style.cssText;
+    if (cachedLineHeight > 0 && styleKey === cachedStyleKey) {
+      return cachedLineHeight;
+    }
     const computed = getComputedStyle(textarea);
     const lh = Number.parseFloat(computed.lineHeight);
-    return Number.isFinite(lh) && lh > 0 ? lh : 24;
+    if (Number.isFinite(lh) && lh > 0) {
+      cachedLineHeight = lh;
+      cachedStyleKey = styleKey;
+      return lh;
+    }
+    return 24;
   }
 
   function estimateTopLine() {
@@ -113,7 +142,13 @@ export function createEditorView({ onTyping, onAtomicValue }) {
 
   return {
     el: scroll,
-    destroy() {},
+    destroy() {
+      if (backdropRaf !== null) {
+        cancelAnimationFrame(backdropRaf);
+        backdropRaf = null;
+      }
+      window.removeEventListener('resize', onWindowResize);
+    },
     focus() {
       textarea.focus();
     },
@@ -131,13 +166,13 @@ export function createEditorView({ onTyping, onAtomicValue }) {
         const e = Math.max(s, Math.min(end ?? s, text.length));
         textarea.setSelectionRange(s, e);
       }
-      if (changed) syncBackdrop();
+      if (changed) syncBackdropNow();
       if (preserveScroll) scroll.scrollTop = prevScroll;
     },
     setHits(nextHits, nextActive) {
       hits = nextHits;
       activeHit = nextActive;
-      syncBackdrop();
+      syncBackdropNow();
       if (nextActive >= 0 && nextHits[nextActive]) {
         revealOffset(nextHits[nextActive].start);
       }
@@ -146,7 +181,7 @@ export function createEditorView({ onTyping, onAtomicValue }) {
       if (!hits.length && activeHit === -1) return;
       hits = [];
       activeHit = -1;
-      syncBackdrop();
+      syncBackdropNow();
     },
     topLine: estimateTopLine,
     scrollToLine,
