@@ -96,13 +96,6 @@ export const MOMO_THEMES = [
   },
 ];
 
-const LEGACY_THEME_IDS = {
-  writer: 'paper',
-  dusk: 'graphite',
-  antique: 'beige',
-  black: 'dark',
-};
-
 export const MOMO_FONTS = [
   {
     id: 'system',
@@ -227,8 +220,7 @@ export function clampTextScale(scale) {
 }
 
 export function themeById(id) {
-  const resolved = LEGACY_THEME_IDS[id] || id;
-  return MOMO_THEMES.find((t) => t.id === resolved) || MOMO_THEMES[0];
+  return MOMO_THEMES.find((t) => t.id === id) || MOMO_THEMES[0];
 }
 
 export function fontById(id) {

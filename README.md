@@ -1,103 +1,101 @@
 # Momo Web
 
-Versión web independiente, modular y sin compilación (*zero-build*) del lector y editor de Markdown **Momo**.
+Standalone, modular, zero-build web edition of the **Momo** Markdown reader and editor.
 
-Diseñada como una aplicación efímera en el navegador:
+Designed as a strictly local-first browser application:
 
-- **Persistencia local en el navegador:** guarda apariencia, última carpeta/archivo abierto (vía handles locales en `IndexedDB` con File System Access API), carpeta del sidebar, modo (`preview`/`edit`), posición de lectura y borradores sin guardar en `localStorage`, sin enviar nada al servidor. Al recargar la página restaura la sesión automáticamente (o con un clic en `Reopen` si el navegador pide reconfirmar permiso).
-- **Requiere conexión a internet:** verifica conectividad activa mediante sonda HTTP (`cache: 'no-store'`), carga librerías y tipografías desde CDN y no registra Service Workers ni caché offline. Si se pierde la conexión o se abre vía `file://`, bloquea la ejecución hasta volver a estar en línea.
-- **Totalmente desacoplada de la app Android:** vive dentro de `momo_web/`. Borrar esta carpeta no afecta al proyecto Flutter y viceversa.
-
----
-
-## Funcionalidades
-
-- **Renderizado tipo VS Code:** `markdown-it` (CommonMark + GFM), `KaTeX` (`$...$`, `$$...$$`, `\begin{equation}`…), `highlight.js` (con Dart), diagramas `Mermaid` bajo demanda, alertas estilo GitHub y callouts de Obsidian (`> [!NOTE]`, `> [!warning] Título`, `info`, `tldr`, `todo`, `success`, `question`, `danger`, `bug`, etc.), notas al pie, checkboxes tocables, lightbox en imágenes locales/remotas, **puntero láser** en modo lectura (mouse o stylus, trazos rojos suaves que se desvanecen) y botón de copiar código.
-- **Editor de Markdown crudo:** barra de formato (H1–H6, negrita, cursiva, código en línea, bloque de código con últimos 3 lenguajes, enlace, imagen, tarea), continuación automática de listas al pulsar `Enter`, historial `Undo`/`Redo`, resaltado sutil de sintaxis, guardado directo en carpeta (cuando el navegador otorga permiso via File System Access API) o descarga con `Save as`, y atajos de teclado (`Ctrl/Cmd + S, B, I, K, F, P, Z, Y, 0..6`).
-- **Workspace local:** árbol de carpetas en barra lateral con refresco automático al volver a la pestaña y botón manual (File System Access API), **Quick Switcher** (`Open ▸ Find file…` o `Ctrl/Cmd + O`) para buscar archivos del workspace por nombre o letras en orden, `Add to workspace` para copiar archivos o carpetas externas a la carpeta actual, filtro instantáneo por nombre y búsqueda por contenido (`>= 3` caracteres), renombrar/borrar archivos (cuando hay permiso de escritura), enlaces relativos entre `.md` con historial `Back`, **Backlinks (`Linked from`)** al pie de la vista previa con las notas del workspace que enlazan a la nota abierta, imágenes relativas locales y Drag & Drop de carpetas o archivos.
-- **Apariencia Momo:** 4 paletas (`Paper`, `Graphite`, `Beige`, `Dark`), 3 estilos de página (`Quiet Page`, `Reading Desk`, `Typewriter`), 5 fuentes (`System`, `Nunito`, `Noto Serif`, `Lato`, `Oxanium`), tamaño de texto (`80 %`–`160 %` desde `Theme`, independiente del zoom nativo del navegador) e impresión `Print/PDF` con márgenes de hoja.
-- **Módulos opcionales desacoplados (PDF e Imágenes):** abre archivos `.pdf` y `.png`/`.jpg`/`.gif`/`.webp`/`.bmp`/`.svg`/`.avif` de la carpeta importada dentro de Momo con zoom, descarga y paletas Momo (`Original colors` / `Momo colors` en PDF).
+- **Browser-local persistence:** stores appearance, the last open workspace or file (via `FileSystemHandle` references in `IndexedDB`, or inline `Uint8Array` snapshots with a `localStorage` fallback on Android and browsers without the File System Access API), up to 5 **Recents**, active sidebar folder, view mode (`preview`/`edit`), reading positions, and unsaved drafts — without uploading anything to any server. Reloading restores the session automatically (or via **Recents** if the browser prompts to re-grant permission).
+- **Instant reloads & offline-ready Service Worker:** caches the app shell (`sw.js`) and pinned CDN libraries/fonts (`markdown-it`, `KaTeX`, `highlight.js`, `DOMPurify`, `Mermaid`, `PDF.js`, Google Fonts) so reloads are near-instant and Momo Web continues working offline after the first load (using Network-First on `localhost`/LAN for live development and Stale-While-Revalidate in production).
+- **Fully decoupled from the Android app:** lives entirely inside `momo_web/` with its own repository. Removing it does not affect the Flutter project, and vice versa.
 
 ---
 
-## Estructura modular
+## Features
+
+- **VS Code-style preview:** `markdown-it` (CommonMark + GFM), `KaTeX` (`$...$`, `$$...$$`, `\begin{equation}`…), `highlight.js` (including Dart), on-demand `Mermaid` diagrams, GitHub alerts and Obsidian callouts (`> [!NOTE]`, `> [!warning] Custom title`, `info`, `tldr`, `todo`, `success`, `question`, `danger`, `bug`, etc.), footnotes, interactive task checkboxes, image lightbox for local and remote images, **laser pointer** in reading mode (mouse or stylus, smooth fading red strokes), and code copy buttons.
+- **Raw Markdown editor:** formatting toolbar (H1–H6, bold, italic, inline code, fenced code block with 3 most recent languages, link, image, task), automatic list continuation on `Enter`, `Undo`/`Redo` history, subtle syntax highlighting, direct in-place saving when granted File System Access API permissions (or `Save as` download), and keyboard shortcuts (`Ctrl/Cmd + O, S, B, I, K, F, P, Z, Y, 0..6`).
+- **Local workspace:** sidebar folder tree (shown only when a workspace is open) with automatic refresh on tab focus and manual refresh button, **Quick Switcher** (`Open ▸ Find file…` or `Ctrl/Cmd + O`) to jump to workspace files by name or ordered fuzzy characters, `Add to workspace` to copy external files or folders into the current directory, `Recent` modal and welcome-screen **Recents**, instant name filter and content search (`>= 3` characters), file rename/delete (with write permission), relative `.md` link navigation with `Back` history, **Backlinks (`Linked from`)** below the preview listing workspace notes that link to the open note, relative local images, and Drag & Drop for folders or files.
+- **Momo appearance:** 4 color palettes (`Paper`, `Graphite`, `Beige`, `Dark`), 3 page styles (`Quiet Page`, `Reading Desk`, `Typewriter`), 5 fonts (`System`, `Nunito`, `Noto Serif`, `Lato`, `Oxanium`), reading text scale (`80%`–`160%` in `Theme`, independent of native browser zoom), and `Print/PDF` with sheet margins.
+- **Optional decoupled viewers (PDF & Images):** opens workspace `.pdf` and `.png`/`.jpg`/`.gif`/`.webp`/`.bmp`/`.svg`/`.avif` files inside Momo with zoom, download, page-indicator pill, and Momo palette adaptation (`Original colors` / `Momo colors` for PDFs).
+
+---
+
+## Modular Structure
 
 ```text
 momo_web/
-├── index.html                  # Shell HTML + CDN pinned + no-store meta
-├── README.md                   # Esta guía
+├── index.html                  # HTML shell + deferred CDN scripts
+├── sw.js                       # Service Worker (app shell + CDN cache for instant/offline loads)
+├── README.md                   # Project overview & guide
 ├── styles/
-│   ├── tokens.css              # Variables CSS de paletas, tipografías y estilos
-│   ├── chrome.css              # Shell, sidebar, barras, diálogos, bienvenida, gate offline
-│   ├── editor.css              # Editor crudo sincronizado (backdrop + textarea)
-│   └── preview.css             # Renderizado de documento + @media print
+│   ├── tokens.css              # CSS variables for palettes, typography, and page styles
+│   ├── chrome.css              # Shell, sidebar, bars, dialogs, welcome screen, offline gate
+│   ├── editor.css              # Synchronized raw editor (backdrop + textarea)
+│   └── preview.css             # Rendered document styles + backlinks + @media print
 ├── src/
-│   ├── main.js                 # Punto de entrada y registro de visores opcionales
+│   ├── main.js                 # Entry point & optional viewer registration
 │   ├── config/
-│   │   ├── themes.js           # Paletas, fuentes, estilos e idiomas
-│   │   └── cdn.js              # URLs fijadas de CDN y cargador lazy
+│   │   ├── themes.js           # Palettes, fonts, page styles, and code languages
+│   │   ├── cdn.js              # Pinned CDN URLs & lazy script loader
+│   │   └── texmath_*.js        # Deferred CommonJS shim for markdown-it-texmath
 │   ├── core/
-│   │   ├── online_guard.js     # Guardia estricta de conexión a internet
-│   │   ├── handle_store.js     # Persistencia local de handles FS en IndexedDB
-│   │   ├── storage.js          # Preferencias, sesión, posiciones y borradores en localStorage
-│   │   ├── markdown_format.js  # Operaciones puras de formato Markdown
-│   │   ├── editor_highlight.js # Resaltado sutil de sintaxis + marcas de búsqueda
-│   │   ├── document_session.js # Estado del documento e historial Undo/Redo
-│   │   └── workspace.js        # Lectura/escritura local en memoria (FS Access + fallback)
+│   │   ├── handle_store.js     # IndexedDB handle/snapshot & recents store (+ localStorage fallback)
+│   │   ├── storage.js          # Appearance, session, reading positions, and drafts in localStorage
+│   │   ├── markdown_format.js  # Pure Markdown formatting operations
+│   │   ├── editor_highlight.js # Subtle syntax highlighting + search hit markers
+│   │   ├── document_session.js # Document state & Undo/Redo history
+│   │   ├── file_search.js      # Quick Switcher file ranking & fuzzy matcher
+│   │   ├── backlinks.js        # Relative Markdown link extraction & backlink matching
+│   │   └── workspace.js        # Browser-local file/folder manager (FS Access + fallback)
 │   ├── preview/
-│   │   ├── preview_engine.js   # Motor markdown-it + KaTeX + Mermaid + DOMPurify
-│   │   └── laser_pointer.js    # Puntero láser SVG en modo lectura (mouse + stylus)
+│   │   ├── preview_engine.js   # markdown-it + KaTeX + Mermaid + DOMPurify + backlinks view
+│   │   └── laser_pointer.js    # SVG laser pointer in reading mode (mouse + stylus)
 │   ├── features/
-│   │   ├── document_viewer.js  # Contrato desacoplado para visores no-Markdown
-│   │   ├── image_viewer/       # Módulo opcional de imágenes (borrable sin tocar el núcleo)
-│   │   └── pdf_viewer/         # Módulo opcional de PDF (borrable sin tocar el núcleo)
+│   │   ├── document_viewer.js  # Decoupled contract for non-Markdown viewers
+│   │   ├── image_viewer/       # Optional image viewer module (removable without touching core)
+│   │   └── pdf_viewer/         # Optional PDF viewer module (removable without touching core)
 │   └── ui/
-│       ├── app.js              # Coordinador principal
-│       ├── sidebar.js          # Árbol del workspace y búsqueda
-│       ├── top_bar.js          # Barra superior y menú
-│       ├── format_toolbar.js   # Barra de formato
-│       ├── find_bar.js         # Búsqueda dentro del documento
-│       ├── editor_view.js      # Vista del editor crudo
-│       ├── dialogs.js          # Modales (Theme, About, Unsaved, Rename, Delete, Clear)
-│       ├── toast.js            # Notificaciones flotantes
-│       └── icons.js            # Íconos SVG inline
-└── tests/                      # Tests unitarios nativos con node --test
+│       ├── app.js              # Main application coordinator
+│       ├── sidebar.js          # Workspace folder tree & content search
+│       ├── top_bar.js          # Top bar & overflow menu
+│       ├── format_toolbar.js   # Formatting toolbar
+│       ├── find_bar.js         # In-document search bar
+│       ├── editor_view.js      # Raw editor view
+│       ├── dialogs.js          # Modals (Theme, About, Recent, Find file, Unsaved, Rename, Delete, Clear)
+│       ├── toast.js            # Floating toast notifications
+│       └── icons.js            # Inline SVG icon registry
+└── tests/                      # Native unit tests using node --test
 ```
 
 ---
 
-## Cómo probarlo localmente
+## Local Development
 
-Al requerir módulos ES y origen HTTP/HTTPS (no `file://`), sírvelo con cualquier servidor estático:
+Because ES modules and Service Workers require an `http://` or `https://` origin (not `file://`), serve the directory with any static HTTP server:
 
 ```sh
 cd momo_web
 python3 -m http.server 8080
 ```
 
-Luego abre `http://localhost:8080` en Chrome, Edge, Firefox o Safari (requiere conexión a internet para cargar las librerías y superar la sonda de conectividad).
+Then open `http://localhost:8080` in Chrome, Edge, Firefox, or Safari. On `localhost` / LAN IPs the Service Worker uses a Network-First strategy so code edits show up immediately on reload while still falling back to cache offline.
 
-## Cómo ejecutar los tests
+## Running Tests
 
-No requiere `npm install` ni `node_modules` (usa `node:test` nativo de Node):
+No `npm install` or `node_modules` required — tests use Node's built-in `node:test` runner:
 
 ```sh
-node --test momo_web/tests/*.test.js
+cd momo_web
+node --test tests/*.test.js
 ```
 
-## Despliegue en tu servidor / GitHub Pages
+## Deployment (Self-Hosted & GitHub Pages)
 
-- **GitHub Pages (automático):** el repositorio incluye [.github/workflows/pages.yml](.github/workflows/pages.yml) y `.nojekyll`. Cada push a `main` ejecuta los tests y publica la app en:
+- **GitHub Pages (automated):** includes [.github/workflows/pages.yml](.github/workflows/pages.yml) and `.nojekyll`. Every push to `main` runs the test suite and deploys to:
   `https://dotdeivid.github.io/momo_web/`
-- **Hosting propio:** sube únicamente el contenido de `momo_web/` (`index.html`, `styles/`, `src/`) a Cloudflare Pages, Netlify, Vercel o Nginx/Apache.
+- **Self-hosting:** upload the contents of `momo_web/` (`index.html`, `sw.js`, `styles/`, `src/`) to Cloudflare Pages, Netlify, Vercel, or Nginx/Apache.
 
-Para reforzar en producción que el navegador no sirva la app desde caché sin conexión, en servidores propios puedes configurar el encabezado HTTP:
+## Removing Optional Modules
 
-```text
-Cache-Control: no-store
-```
-
-## Cómo desacoplar / eliminar
-
-- **Quitar solo el visor de PDF:** borra `momo_web/src/features/pdf_viewer/` y quita las dos líneas de `createPdfViewer` en `momo_web/src/main.js`.
-- **Quitar toda la versión web:** borra la carpeta `momo_web/`. El proyecto Android en Flutter permanece intacto.
+- **Remove only the PDF viewer:** delete `src/features/pdf_viewer/` and remove the `createPdfViewer` import and registration in `src/main.js`.
+- **Remove only the Image viewer:** delete `src/features/image_viewer/` and remove the `createImageViewer` import and registration in `src/main.js`.

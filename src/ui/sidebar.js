@@ -135,6 +135,7 @@ export function createSidebar({
   };
   let contentMatches = [];
   let debounceTimer = null;
+  let hasRenderedList = false;
 
   upBtn.addEventListener('click', () => {
     if (!state.folder) return;
@@ -335,6 +336,7 @@ export function createSidebar({
   }
 
   function update(next) {
+    const prev = state;
     state = { ...state, ...next };
     const atRoot = !state.folder;
     header.classList.toggle('at-root', atRoot);
@@ -346,9 +348,11 @@ export function createSidebar({
 
     const hasEntries = Boolean(state.entries && state.entries.length > 0);
     filterWrap.hidden = !hasEntries;
+    let clearedFilter = false;
     if (!hasEntries && filterInput.value) {
       filterInput.value = '';
       contentMatches = [];
+      clearedFilter = true;
     }
 
     outsideNote.hidden = !state.entries || !state.outsideWorkspace || Boolean(filterInput.value.trim());
@@ -357,7 +361,18 @@ export function createSidebar({
     aside.classList.toggle('collapsed', !state.open);
     scrim.classList.toggle('open', Boolean(state.open));
 
-    renderList();
+    const listChanged =
+      !hasRenderedList ||
+      clearedFilter ||
+      prev.entries !== state.entries ||
+      prev.folder !== state.folder ||
+      prev.currentId !== state.currentId ||
+      prev.canManage !== state.canManage;
+
+    if (listChanged) {
+      hasRenderedList = true;
+      renderList();
+    }
   }
 
   return {
