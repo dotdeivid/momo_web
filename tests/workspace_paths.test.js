@@ -300,4 +300,11 @@ test('resolveWorkspaceEntry resolves Markdown, PDF and image links and exportSna
   assert.equal(exported.items.length, 14);
   assert.equal(exported.items[0].id, 'notes/doc-1.md');
   assert.equal(exported.items[13].id, 'notes/assets/chart.png');
+
+  // Incremental exportSnapshotItems exports only the specified subset of IDs
+  const subset = await ws.exportSnapshotItems(['notes/doc-3.md', 'docs/guide.pdf']);
+  assert.deepEqual(
+    subset.map((e) => e.id),
+    ['notes/doc-3.md', 'docs/guide.pdf'],
+  );
 });

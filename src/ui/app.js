@@ -741,6 +741,44 @@ export function createApp({ mountEl, viewers = [] }) {
   }
 
   /**
+   * Incrementally appends newly added workspace items to the existing Android/fallback
+   * snapshot so "Add to workspace" does not re-read every untouched file in the folder.
+   */
+  function appendWorkspaceSnapshotItems(addedIds) {
+    if (!Array.isArray(addedIds) || !addedIds.length) return Promise.resolve();
+    return whileSaving(async () => {
+      const name = workspace.workspaceName;
+      if (!name) return;
+      const existing = await loadWorkspaceSnapshot();
+      if (!existing || existing.name !== name || !Array.isArray(existing.items)) {
+        recentEntries = await addRecentEntry({ kind: 'folder', name, hasSnapshot: true });
+        renderWelcomeRecents();
+        const full = await workspace.exportSnapshot();
+        if (full) await saveWorkspaceSnapshot(full);
+        return;
+      }
+      const delta = await workspace.exportSnapshotItems(addedIds);
+      if (!delta.length) return;
+      const deltaById = new Map(delta.map((d) => [d.id, d]));
+      const merged = existing.items.filter((item) => item && !deltaById.has(item.id));
+      let totalBytes = merged.reduce(
+        (sum, item) => sum + (item.bytes?.byteLength ?? item.blob?.size ?? 0),
+        0,
+      );
+      const MAX_TOTAL = 100 * 1024 * 1024;
+      for (const item of delta) {
+        const sz = item.bytes?.byteLength ?? 0;
+        if (totalBytes + sz > MAX_TOTAL) break;
+        totalBytes += sz;
+        merged.push(item);
+      }
+      recentEntries = await addRecentEntry({ kind: 'folder', name, hasSnapshot: true });
+      renderWelcomeRecents();
+      await saveWorkspaceSnapshot({ name, items: merged });
+    });
+  }
+
+  /**
    * Same as [persistWorkspaceStorage], for a single file opened outside a folder. [reuseName]
    * (the file was just restored from its own copy) only points to that copy again.
    */
@@ -813,7 +851,7 @@ export function createApp({ mountEl, viewers = [] }) {
       entries = workspace.listEntries();
       renderChrome();
       if (hasActiveDoc) void updateBacklinks();
-      if (!workspace.getRootHandle()) void persistWorkspaceStorage();
+      if (!workspace.getRootHandle()) void appendWorkspaceSnapshotItems(added.ids);
       const filesLabel = added.files === 1 ? '1 file' : `${added.files} files`;
       showToast(
         asFolder

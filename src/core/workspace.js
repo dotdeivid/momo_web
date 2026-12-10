@@ -693,6 +693,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     const writable = rootHandle ? await ensureWritableHandle(rootHandle) : false;
     let addedCount = 0;
     const addedNames = [];
+    const addedIds = [];
 
     for (const item of valid) {
       const rawTarget = targetPrefix ? `${targetPrefix}/${item.path}` : item.path;
@@ -718,12 +719,14 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
         file: nextHandle ? null : file,
       });
       addedCount++;
+      addedIds.push(targetPath);
       if (!asFolder) addedNames.push(basename(targetPath));
     }
 
     return {
       files: addedCount,
       names: asFolder ? [sourceName] : addedNames,
+      ids: addedIds,
     };
   }
 
@@ -987,6 +990,40 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     return { name: workspaceName, items };
   }
 
+  async function exportSnapshotItems(ids) {
+    if (!workspaceName || !Array.isArray(ids) || !ids.length) return [];
+    const targetItems = [];
+    for (const id of ids) {
+      const item = files.get(id);
+      if (item && item.inWorkspace) targetItems.push(item);
+    }
+    const out = [];
+    for (let i = 0; i < targetItems.length; i += SNAPSHOT_BATCH_SIZE) {
+      const batch = targetItems.slice(i, i + SNAPSHOT_BATCH_SIZE);
+      const loaded = await Promise.all(
+        batch.map((item) =>
+          toStoredBytes(item)
+            .then((stored) => (stored ? { item, stored } : null))
+            .catch(() => null),
+        ),
+      );
+      for (const entry of loaded) {
+        if (!entry) continue;
+        const { item, stored } = entry;
+        out.push({
+          id: item.id,
+          name: stored.name,
+          folder: item.folder,
+          ext: item.ext,
+          type: stored.type,
+          lastModified: stored.lastModified,
+          bytes: stored.bytes,
+        });
+      }
+    }
+    return out;
+  }
+
   function restoreFolderFromSnapshot(snapshot) {
     if (!snapshot || !snapshot.name || !Array.isArray(snapshot.items) || !snapshot.items.length) {
       return 'empty';
@@ -1057,6 +1094,7 @@ export function createWorkspace({ extraExtensions = new Set() } = {}) {
     openFolder,
     restoreFolderFromHandle,
     exportSnapshot,
+    exportSnapshotItems,
     restoreFolderFromSnapshot,
     openSingleFile,
     restoreFileFromHandle,

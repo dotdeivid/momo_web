@@ -35,6 +35,7 @@ jobs:
 
       - name: Check JS syntax
         run: |
+          node --check sw.js
           for f in $(find src -name '*.js' | sort); do
             node --check "$f"
           done

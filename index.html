@@ -3,16 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
-  <meta http-equiv="Pragma" content="no-cache">
-  <meta http-equiv="Expires" content="0">
   <title>Momo — Reader &amp; Editor</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23F3F2EE'/%3E%3Cpath d='M16 46V18h7l9 14 9-14h7v28h-6.5V29.5L32 43.5l-9.5-14V46H16z' fill='%231F0A09'/%3E%3C/svg%3E">
 
-  <!-- Online fonts (Google Fonts) -->
+  <!-- Google Fonts (non-blocking initial paint; cached by Service Worker) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:ital,wght@0,400;0,700;1,400;1,700&family=Noto+Sans+Mono:wght@400;600;700&family=Noto+Serif:ital,wght@0,400;0,700;1,400;1,700&family=Nunito:ital,wght@0,400;0,700;1,400;1,700&family=Oxanium:wght@400;700&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:ital,wght@0,400;0,700;1,400;1,700&family=Noto+Sans+Mono:wght@400;600;700&family=Noto+Serif:ital,wght@0,400;0,700;1,400;1,700&family=Nunito:ital,wght@0,400;0,700;1,400;1,700&family=Oxanium:wght@400;700&display=swap" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:ital,wght@0,400;0,700;1,400;1,700&family=Noto+Sans+Mono:wght@400;600;700&family=Noto+Serif:ital,wght@0,400;0,700;1,400;1,700&family=Nunito:ital,wght@0,400;0,700;1,400;1,700&family=Oxanium:wght@400;700&display=swap"></noscript>
 
   <!-- Online KaTeX stylesheet (non-blocking initial paint) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" media="print" onload="this.media='all'">
@@ -31,7 +29,7 @@
     <div class="offline-gate">
       <div class="offline-card">
         <h2 class="offline-title">JavaScript required</h2>
-        <p class="offline-desc">Momo Web needs JavaScript enabled and an active internet connection to read your local Markdown files.</p>
+        <p class="offline-desc">Momo Web needs JavaScript enabled to read and edit your local Markdown files.</p>
       </div>
     </div>
   </noscript>

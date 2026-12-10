@@ -5,7 +5,7 @@ Standalone, modular, zero-build web edition of the **Momo** Markdown reader and 
 Designed as a strictly local-first browser application:
 
 - **Browser-local persistence:** stores appearance, the last open workspace or file (via `FileSystemHandle` references in `IndexedDB`, or inline `Uint8Array` snapshots with a `localStorage` fallback on Android and browsers without the File System Access API), up to 5 **Recents**, active sidebar folder, view mode (`preview`/`edit`), reading positions, and unsaved drafts — without uploading anything to any server. Reloading restores the session automatically (or via **Recents** if the browser prompts to re-grant permission).
-- **Online-only runtime:** verifies active connectivity via a `cache: 'no-store'` HTTP probe, loads pinned libraries and fonts from CDNs, and registers no Service Workers or offline caches. Losing connectivity or opening via `file://` gates the UI until you are back online.
+- **Instant reloads & offline-ready Service Worker:** caches the app shell (`sw.js`) and pinned CDN libraries/fonts (`markdown-it`, `KaTeX`, `highlight.js`, `DOMPurify`, `Mermaid`, `PDF.js`, Google Fonts) so reloads are near-instant and Momo Web continues working offline after the first load (using Network-First on `localhost`/LAN for live development and Stale-While-Revalidate in production).
 - **Fully decoupled from the Android app:** lives entirely inside `momo_web/` with its own repository. Removing it does not affect the Flutter project, and vice versa.
 
 ---
@@ -24,7 +24,8 @@ Designed as a strictly local-first browser application:
 
 ```text
 momo_web/
-├── index.html                  # HTML shell + pinned CDN scripts + no-store meta
+├── index.html                  # HTML shell + deferred CDN scripts
+├── sw.js                       # Service Worker (app shell + CDN cache for instant/offline loads)
 ├── README.md                   # Project overview & guide
 ├── styles/
 │   ├── tokens.css              # CSS variables for palettes, typography, and page styles
@@ -35,9 +36,9 @@ momo_web/
 │   ├── main.js                 # Entry point & optional viewer registration
 │   ├── config/
 │   │   ├── themes.js           # Palettes, fonts, page styles, and code languages
-│   │   └── cdn.js              # Pinned CDN URLs & lazy script loader
+│   │   ├── cdn.js              # Pinned CDN URLs & lazy script loader
+│   │   └── texmath_*.js        # Deferred CommonJS shim for markdown-it-texmath
 │   ├── core/
-│   │   ├── online_guard.js     # Strict internet connectivity guard
 │   │   ├── handle_store.js     # IndexedDB handle/snapshot & recents store (+ localStorage fallback)
 │   │   ├── storage.js          # Appearance, session, reading positions, and drafts in localStorage
 │   │   ├── markdown_format.js  # Pure Markdown formatting operations
@@ -70,14 +71,14 @@ momo_web/
 
 ## Local Development
 
-Because ES modules and the connectivity guard require an `http://` or `https://` origin (not `file://`), serve the directory with any static HTTP server:
+Because ES modules and Service Workers require an `http://` or `https://` origin (not `file://`), serve the directory with any static HTTP server:
 
 ```sh
 cd momo_web
 python3 -m http.server 8080
 ```
 
-Then open `http://localhost:8080` in Chrome, Edge, Firefox, or Safari (requires an active internet connection to load CDN libraries and pass the connectivity check).
+Then open `http://localhost:8080` in Chrome, Edge, Firefox, or Safari. On `localhost` / LAN IPs the Service Worker uses a Network-First strategy so code edits show up immediately on reload while still falling back to cache offline.
 
 ## Running Tests
 
@@ -92,13 +93,7 @@ node --test tests/*.test.js
 
 - **GitHub Pages (automated):** includes [.github/workflows/pages.yml](.github/workflows/pages.yml) and `.nojekyll`. Every push to `main` runs the test suite and deploys to:
   `https://dotdeivid.github.io/momo_web/`
-- **Self-hosting:** upload the contents of `momo_web/` (`index.html`, `styles/`, `src/`) to Cloudflare Pages, Netlify, Vercel, or Nginx/Apache.
-
-To prevent browsers from serving cached assets while offline on custom servers, configure the HTTP header:
-
-```text
-Cache-Control: no-store
-```
+- **Self-hosting:** upload the contents of `momo_web/` (`index.html`, `sw.js`, `styles/`, `src/`) to Cloudflare Pages, Netlify, Vercel, or Nginx/Apache.
 
 ## Removing Optional Modules
 
