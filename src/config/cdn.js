@@ -4,7 +4,6 @@
  */
 
 export const CDN = {
-  onlineProbe: 'https://cdn.jsdelivr.net/npm/markdown-it@14.1.0/package.json',
   mermaid: 'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js',
   pdfjs: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs',
   pdfjsWorker: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs',

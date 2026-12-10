@@ -91,6 +91,7 @@ export function createApp({ mountEl, viewers = [] }) {
   let justSaved = false;
   /** Workspace or file copies being written (shows "Saving…", guards leaving). */
   let savingCount = 0;
+  let savingToastDismiss = null;
   let autosaving = false;
   let draftTimer = null;
   let autosaveTimer = null;
@@ -603,7 +604,7 @@ export function createApp({ mountEl, viewers = [] }) {
     renderChrome();
   }
 
-  async function loadDocument(file, { initialMode = 'preview' } = {}) {
+  async function loadDocument(file, { initialMode = 'preview', anchor = '' } = {}) {
     rememberPosition();
     resetImages();
     laser.clear();
@@ -619,7 +620,11 @@ export function createApp({ mountEl, viewers = [] }) {
     if (session.mode === 'preview') {
       preview.render(session.text, { force: true });
       const savedLine = store.getPosition(file.id);
-      requestAnimationFrame(() => preview.scrollToLine(savedLine));
+      requestAnimationFrame(() => {
+        if (!anchor || !preview.scrollToAnchor(anchor)) {
+          preview.scrollToLine(savedLine);
+        }
+      });
     } else {
       const savedLine = store.getPosition(file.id);
       requestAnimationFrame(() => editorView.scrollToLine(savedLine));
@@ -627,12 +632,15 @@ export function createApp({ mountEl, viewers = [] }) {
     void updateBacklinks();
   }
 
-  async function openById(id, { fromLink = false, fromBack = false, initialMode = 'preview' } = {}) {
+  async function openById(
+    id,
+    { fromLink = false, fromBack = false, initialMode = 'preview', anchor = '' } = {},
+  ) {
     if (!(await confirmDiscard())) return false;
     const previousId = hasActiveDoc ? session.id : null;
     try {
       const file = await workspace.readDocument(id);
-      await loadDocument(file, { initialMode });
+      await loadDocument(file, { initialMode, anchor });
       if (fromLink && previousId && previousId !== id) {
         history.push(previousId);
         renderChrome();
@@ -673,15 +681,26 @@ export function createApp({ mountEl, viewers = [] }) {
     requestAnimationFrame(() => editorView.focus());
   }
 
-  /** Runs [work] while the top bar shows "Saving…" (and leaving the page asks first). */
+  /** Runs [work] while the top bar shows "Saving…" and a visible toast guards leaving. */
   async function whileSaving(work) {
     savingCount += 1;
-    if (savingCount === 1) renderChrome();
+    if (savingCount === 1) {
+      savingToastDismiss = showToast('Saving project', {
+        subtitle: 'Do not close the tab until saving finishes',
+        spinner: true,
+        duration: 0,
+      });
+      renderChrome();
+    }
     try {
       return await work();
     } finally {
       savingCount -= 1;
-      if (savingCount === 0) renderChrome();
+      if (savingCount === 0) {
+        savingToastDismiss?.();
+        savingToastDismiss = null;
+        renderChrome();
+      }
     }
   }
 
@@ -718,6 +737,44 @@ export function createApp({ mountEl, viewers = [] }) {
       }
       const snapshot = await workspace.exportSnapshot();
       if (snapshot) await saveWorkspaceSnapshot(snapshot);
+    });
+  }
+
+  /**
+   * Incrementally appends newly added workspace items to the existing Android/fallback
+   * snapshot so "Add to workspace" does not re-read every untouched file in the folder.
+   */
+  function appendWorkspaceSnapshotItems(addedIds) {
+    if (!Array.isArray(addedIds) || !addedIds.length) return Promise.resolve();
+    return whileSaving(async () => {
+      const name = workspace.workspaceName;
+      if (!name) return;
+      const existing = await loadWorkspaceSnapshot();
+      if (!existing || existing.name !== name || !Array.isArray(existing.items)) {
+        recentEntries = await addRecentEntry({ kind: 'folder', name, hasSnapshot: true });
+        renderWelcomeRecents();
+        const full = await workspace.exportSnapshot();
+        if (full) await saveWorkspaceSnapshot(full);
+        return;
+      }
+      const delta = await workspace.exportSnapshotItems(addedIds);
+      if (!delta.length) return;
+      const deltaById = new Map(delta.map((d) => [d.id, d]));
+      const merged = existing.items.filter((item) => item && !deltaById.has(item.id));
+      let totalBytes = merged.reduce(
+        (sum, item) => sum + (item.bytes?.byteLength ?? item.blob?.size ?? 0),
+        0,
+      );
+      const MAX_TOTAL = 100 * 1024 * 1024;
+      for (const item of delta) {
+        const sz = item.bytes?.byteLength ?? 0;
+        if (totalBytes + sz > MAX_TOTAL) break;
+        totalBytes += sz;
+        merged.push(item);
+      }
+      recentEntries = await addRecentEntry({ kind: 'folder', name, hasSnapshot: true });
+      renderWelcomeRecents();
+      await saveWorkspaceSnapshot({ name, items: merged });
     });
   }
 
@@ -777,6 +834,7 @@ export function createApp({ mountEl, viewers = [] }) {
       }
     } else if (hasActiveDoc && session.mode === 'preview') {
       preview.render(session.text, { force: true });
+      void updateBacklinks();
     }
     renderChrome();
     await persistPromise;
@@ -792,7 +850,8 @@ export function createApp({ mountEl, viewers = [] }) {
       if (!added) return;
       entries = workspace.listEntries();
       renderChrome();
-      if (!workspace.getRootHandle()) void persistWorkspaceStorage();
+      if (hasActiveDoc) void updateBacklinks();
+      if (!workspace.getRootHandle()) void appendWorkspaceSnapshotItems(added.ids);
       const filesLabel = added.files === 1 ? '1 file' : `${added.files} files`;
       showToast(
         asFolder
@@ -820,6 +879,7 @@ export function createApp({ mountEl, viewers = [] }) {
         );
       if (folderGone) currentFolder = '';
       renderChrome();
+      if (hasActiveDoc) void updateBacklinks();
       if (notify) showToast('Folder refreshed');
     } catch {
       if (notify) showToast('Could not refresh the folder.');
@@ -1046,18 +1106,49 @@ export function createApp({ mountEl, viewers = [] }) {
     }
   }
 
+  async function openViewer(viewer, entry) {
+    activePdfClose?.();
+    activePdfClose = null;
+    await viewer.open({
+      entry,
+      readBytes: (id) => workspace.readBytes(id),
+      getAppearance: () => appearance,
+      isOriginal: (id) => store.isPdfOriginal(id),
+      setOriginal: (id, val) => store.setPdfOriginal(id, val),
+      onToast: (msg) => showToast(msg),
+      registerClose: (fn) => {
+        activePdfClose = fn;
+      },
+      onClose: () => {
+        activePdfClose = null;
+      },
+    });
+    renderChrome();
+  }
+
   async function handleLink(href) {
     if (/^(https?:|mailto:|tel:)/i.test(href)) {
       window.open(href, '_blank', 'noopener,noreferrer');
       return;
     }
+    const hashIdx = href.indexOf('#');
+    const anchor = hashIdx >= 0 ? href.slice(hashIdx + 1) : '';
     const target = href.split('#')[0].split('?')[0];
-    const resolvedId = workspace.resolveMarkdownLink(session.id, target);
-    if (!resolvedId) {
+    const entry = workspace.resolveWorkspaceEntry(session.id, target);
+    if (!entry) {
       showToast(`Could not find "${target}".`);
       return;
     }
-    await openById(resolvedId, { fromLink: true });
+    const viewer = findViewerForExtension(viewers, entry.ext);
+    if (viewer) {
+      await openViewer(viewer, entry);
+      return;
+    }
+    if (!entry.isMarkdown) {
+      showToast(`Could not open "${entry.name}".`);
+      return;
+    }
+    await openById(entry.id, { fromLink: true, anchor });
   }
 
   function showInSidebar(id) {
@@ -1073,18 +1164,7 @@ export function createApp({ mountEl, viewers = [] }) {
     const ext = extensionOf(entry.name);
     const viewer = findViewerForExtension(viewers, ext);
     if (viewer) {
-      await viewer.open({
-        entry,
-        readBytes: (id) => workspace.readBytes(id),
-        getAppearance: () => appearance,
-        isOriginal: (id) => store.isPdfOriginal(id),
-        setOriginal: (id, val) => store.setPdfOriginal(id, val),
-        onToast: (msg) => showToast(msg),
-        onClose: () => {
-          activePdfClose = null;
-        },
-      });
-      renderChrome();
+      await openViewer(viewer, entry);
       return;
     }
     const ok = await openById(entry.id);
@@ -1104,8 +1184,10 @@ export function createApp({ mountEl, viewers = [] }) {
         entries = workspace.listEntries();
         if (hasActiveDoc && session.id === entry.id) {
           session.renamed({ id: ref.id, name: ref.name });
+          persistSessionNow();
         }
         renderChrome();
+        if (hasActiveDoc) void updateBacklinks();
       } catch {
         showToast('Could not rename the file.');
       }
@@ -1115,8 +1197,15 @@ export function createApp({ mountEl, viewers = [] }) {
         await workspace.deleteDocument(entry.id);
         entries = workspace.listEntries();
         if (hasActiveDoc && session.id === entry.id) {
+          resetImages();
+          laser.clear();
+          store.clearDraft();
           hasActiveDoc = false;
           session.newDocument();
+          closeFind();
+          persistSessionNow();
+        } else if (hasActiveDoc) {
+          void updateBacklinks();
         }
         renderChrome();
       } catch {

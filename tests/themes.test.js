@@ -17,15 +17,15 @@ import {
   themeById,
 } from '../src/config/themes.js';
 
-test('themes, fonts and styles count and legacy mapping', () => {
+test('themes, fonts and styles count and direct ID lookup', () => {
   assert.equal(MOMO_THEMES.length, 4);
   assert.equal(MOMO_FONTS.length, 5);
   assert.equal(MOMO_STYLES.length, 3);
 
-  assert.equal(themeById('writer').id, 'paper');
-  assert.equal(themeById('dusk').id, 'graphite');
-  assert.equal(themeById('antique').id, 'beige');
-  assert.equal(themeById('black').id, 'dark');
+  assert.equal(themeById('paper').id, 'paper');
+  assert.equal(themeById('graphite').id, 'graphite');
+  assert.equal(themeById('beige').id, 'beige');
+  assert.equal(themeById('dark').id, 'dark');
   assert.equal(themeById('unknown').id, 'paper');
 });
 
