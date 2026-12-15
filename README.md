@@ -4,7 +4,7 @@ Standalone, modular, zero-build web edition of the **Momo** Markdown reader and 
 
 Designed as a strictly local-first browser application:
 
-- **Browser-local persistence:** stores appearance, the last open workspace or file (via `FileSystemHandle` references in `IndexedDB`, or inline `Uint8Array` snapshots with a `localStorage` fallback on Android and browsers without the File System Access API), up to 5 **Recents**, active sidebar folder, view mode (`preview`/`edit`), reading positions, and unsaved drafts — without uploading anything to any server. Reloading restores the session automatically (or via **Recents** if the browser prompts to re-grant permission).
+- **Browser-local persistence:** stores appearance, the last open workspace or file (via `FileSystemHandle` references in `IndexedDB`, or inline `Uint8Array` snapshots with a `localStorage` fallback on Android and browsers without the File System Access API), open document tabs, up to 5 **Recents**, active sidebar folder, view mode (`preview`/`edit`), reading positions, and per-document unsaved drafts — without uploading anything to any server. Reloading restores the session automatically (or via **Recents** if the browser prompts to re-grant permission).
 - **Instant reloads & offline-ready Service Worker:** caches the app shell (`sw.js`) and pinned CDN libraries/fonts (`markdown-it`, `KaTeX`, `highlight.js`, `DOMPurify`, `Mermaid`, `PDF.js`, Google Fonts) so reloads are near-instant and Momo Web continues working offline after the first load (using Network-First on `localhost`/LAN for live development and Stale-While-Revalidate in production).
 - **Fully decoupled from the Android app:** lives entirely inside `momo_web/` with its own repository. Removing it does not affect the Flutter project, and vice versa.
 
@@ -12,11 +12,12 @@ Designed as a strictly local-first browser application:
 
 ## Features
 
-- **VS Code-style preview:** `markdown-it` (CommonMark + GFM), `KaTeX` (`$...$`, `$$...$$`, `\begin{equation}`…), `highlight.js` (including Dart), on-demand `Mermaid` diagrams, GitHub alerts and Obsidian callouts (`> [!NOTE]`, `> [!warning] Custom title`, `info`, `tldr`, `todo`, `success`, `question`, `danger`, `bug`, etc.), footnotes, interactive task checkboxes, image lightbox for local and remote images, **laser pointer** in reading mode (mouse or stylus, smooth fading red strokes), and code copy buttons.
+- **Document tabs:** open multiple notes or Untitled drafts side-by-side in the top bar (`+` to open a new tab, `×` or middle-click to close), each keeping its own text, `Undo`/`Redo` stack, `preview`/`edit` mode, scroll position, link history, and per-tab unsaved draft across reloads.
+- **VS Code-style preview:** `markdown-it` (CommonMark + GFM), `KaTeX` (`$...$`, `$$...$$`, `\begin{equation}`…), `highlight.js` (including Dart) and on-demand `Mermaid` diagrams with LRU caching, GitHub alerts and Obsidian callouts (`> [!NOTE]`, `> [!warning] Custom title`, `info`, `tldr`, `todo`, `success`, `question`, `danger`, `bug`, etc.), footnotes, interactive task checkboxes, image lightbox for local and remote images, **laser pointer** in reading mode (mouse or stylus, smooth fading red strokes), and code copy buttons.
 - **Raw Markdown editor:** formatting toolbar (H1–H6, bold, italic, inline code, fenced code block with 3 most recent languages, link, image, task), automatic list continuation on `Enter`, `Undo`/`Redo` history, subtle syntax highlighting, direct in-place saving when granted File System Access API permissions (or `Save as` download), and keyboard shortcuts (`Ctrl/Cmd + O, S, B, I, K, F, P, Z, Y, 0..6`).
 - **Local workspace:** sidebar folder tree (shown only when a workspace is open) with automatic refresh on tab focus and manual refresh button, **Quick Switcher** (`Open ▸ Find file…` or `Ctrl/Cmd + O`) to jump to workspace files by name or ordered fuzzy characters, `Add to workspace` to copy external files or folders into the current directory, `Recent` modal and welcome-screen **Recents**, instant name filter and content search (`>= 3` characters), file rename/delete (with write permission), relative `.md` link navigation with `Back` history, **Backlinks (`Linked from`)** below the preview listing workspace notes that link to the open note, relative local images, and Drag & Drop for folders or files.
 - **Momo appearance:** 4 color palettes (`Paper`, `Graphite`, `Beige`, `Dark`), 3 page styles (`Quiet Page`, `Reading Desk`, `Typewriter`), 5 fonts (`System`, `Nunito`, `Noto Serif`, `Lato`, `Oxanium`), reading text scale (`80%`–`160%` in `Theme`, independent of native browser zoom), and `Print/PDF` with sheet margins.
-- **Optional decoupled viewers (PDF & Images):** opens workspace `.pdf` and `.png`/`.jpg`/`.gif`/`.webp`/`.bmp`/`.svg`/`.avif` files inside Momo with zoom, download, page-indicator pill, and Momo palette adaptation (`Original colors` / `Momo colors` for PDFs).
+- **Optional decoupled viewers (PDF & Images):** opens workspace `.pdf` and `.png`/`.jpg`/`.gif`/`.webp`/`.bmp`/`.svg`/`.avif` files inline inside the current tab (keeping the tab strip and sidebar accessible) with zoom, download, page-indicator pill, and Momo palette adaptation (`Original colors` / `Momo colors` for PDFs).
 
 ---
 
@@ -44,6 +45,7 @@ momo_web/
 │   │   ├── markdown_format.js  # Pure Markdown formatting operations
 │   │   ├── editor_highlight.js # Subtle syntax highlighting + search hit markers
 │   │   ├── document_session.js # Document state & Undo/Redo history
+│   │   ├── document_tabs.js    # Open tabs collection & inline viewer state
 │   │   ├── file_search.js      # Quick Switcher file ranking & fuzzy matcher
 │   │   ├── backlinks.js        # Relative Markdown link extraction & backlink matching
 │   │   └── workspace.js        # Browser-local file/folder manager (FS Access + fallback)

@@ -30,6 +30,7 @@ const SHELL_ASSETS = [
   './src/core/markdown_format.js',
   './src/core/editor_highlight.js',
   './src/core/document_session.js',
+  './src/core/document_tabs.js',
   './src/core/file_search.js',
   './src/core/backlinks.js',
   './src/core/workspace.js',

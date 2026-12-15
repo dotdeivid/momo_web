@@ -53,7 +53,7 @@ export function createImageViewer() {
     id: 'image',
     extensions: IMAGE_VIEWER_EXTENSIONS,
 
-    async open({ entry, readBytes, onToast, registerClose, onClose }) {
+    async open({ container = null, entry, readBytes, onToast, registerClose, onClose }) {
       ensureStylesheet();
 
       let zoom = 1;
@@ -64,8 +64,8 @@ export function createImageViewer() {
       let naturalHeight = 0;
 
       const overlay = document.createElement('div');
-      overlay.className = 'image-overlay';
-      overlay.setAttribute('role', 'dialog');
+      overlay.className = container ? 'image-overlay inline' : 'image-overlay';
+      overlay.setAttribute('role', container ? 'region' : 'dialog');
       overlay.setAttribute('aria-label', entry.name);
 
       const bar = document.createElement('div');
@@ -118,7 +118,7 @@ export function createImageViewer() {
       stage.appendChild(status);
 
       overlay.append(bar, stage);
-      document.body.appendChild(overlay);
+      (container || document.body).appendChild(overlay);
 
       let imgEl = null;
 
@@ -185,6 +185,7 @@ export function createImageViewer() {
 
       function onKeyDown(ev) {
         if (ev.key === 'Escape') {
+          if (ev.defaultPrevented || document.querySelector('.momo-scrim, .momo-menu')) return;
           ev.preventDefault();
           close();
         }
