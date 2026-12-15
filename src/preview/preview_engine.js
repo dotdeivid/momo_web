@@ -115,6 +115,27 @@ function findAncestor(node, tag) {
   return null;
 }
 
+function makeLru(limit) {
+  const map = new Map();
+  return {
+    get(key) {
+      if (!map.has(key)) return undefined;
+      const value = map.get(key);
+      map.delete(key);
+      map.set(key, value);
+      return value;
+    },
+    set(key, value) {
+      map.delete(key);
+      map.set(key, value);
+      if (map.size > limit) map.delete(map.keys().next().value);
+    },
+  };
+}
+
+const highlightCache = makeLru(200);
+const mermaidCache = makeLru(60);
+
 function buildMd() {
   const m = window.markdownit({
     html: true,
@@ -123,7 +144,12 @@ function buildMd() {
     highlight(code, lang) {
       try {
         if (window.hljs && lang && window.hljs.getLanguage(lang)) {
-          return window.hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+          const key = `${lang}\u0000${code}`;
+          const cached = highlightCache.get(key);
+          if (cached !== undefined) return cached;
+          const html = window.hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+          highlightCache.set(key, html);
+          return html;
         }
       } catch {
         // Fall through to plain text.
@@ -425,7 +451,7 @@ export function createPreviewEngine({ container, scrollContainer, callbacks = {}
   }
 
   async function renderMermaid() {
-    const els = Array.from(container.querySelectorAll('.momo-mermaid'));
+    let els = Array.from(container.querySelectorAll('.momo-mermaid'));
     if (!els.length) return;
     const gen = ++renderGen;
     for (const el of els) {
@@ -435,6 +461,15 @@ export function createPreviewEngine({ container, scrollContainer, callbacks = {}
       }
     }
     const dark = document.documentElement.getAttribute('data-dark') === 'true';
+    // Diagrams seen before come back synchronously so re-renders never shrink or flash them.
+    els = els.filter((el) => {
+      const cachedSvg = mermaidCache.get(`${dark ? 'd' : 'l'}\u0000${el.getAttribute('data-src')}`);
+      if (cachedSvg === undefined) return true;
+      el.innerHTML = cachedSvg;
+      el.setAttribute('data-state', 'ok');
+      return false;
+    });
+    if (!els.length) return;
     try {
       const mermaid = await loadMermaid();
       const font = getComputedStyle(document.documentElement).getPropertyValue('--font-body').trim();
@@ -451,11 +486,13 @@ export function createPreviewEngine({ container, scrollContainer, callbacks = {}
         try {
           const res = await mermaid.render(id, src);
           if (gen !== renderGen || !el.isConnected) return;
+          mermaidCache.set(`${dark ? 'd' : 'l'}\u0000${src}`, res.svg);
           el.innerHTML = res.svg;
           el.setAttribute('data-state', 'ok');
         } catch {
-          const leftover = document.getElementById(`d${id}`) || document.getElementById(id);
-          if (leftover && leftover.parentNode) leftover.parentNode.removeChild(leftover);
+          for (const node of Array.from(document.body.children)) {
+            if (node.id === `d${id}` || node.id === id) node.remove();
+          }
           if (gen === renderGen && el.isConnected) showMermaidError(el, src);
         }
       }
@@ -488,15 +525,18 @@ export function createPreviewEngine({ container, scrollContainer, callbacks = {}
     }
   }
 
+  let lightboxEl = null;
+
   function closeLightbox() {
-    const box = document.getElementById('momo-lightbox');
-    if (box && box.parentNode) box.parentNode.removeChild(box);
+    if (lightboxEl && lightboxEl.parentNode) lightboxEl.parentNode.removeChild(lightboxEl);
+    lightboxEl = null;
   }
 
   function openLightbox(src) {
     closeLightbox();
     const box = document.createElement('div');
     box.id = 'momo-lightbox';
+    lightboxEl = box;
     const img = document.createElement('img');
     img.src = src;
     box.appendChild(img);
@@ -615,8 +655,15 @@ export function createPreviewEngine({ container, scrollContainer, callbacks = {}
     if (ev.key === 'Escape') closeLightbox();
   }
 
+  // Hiding or showing the collapsible top bar resizes scrollContainer and shifts content under
+  // a resting finger on mobile; suppress scroll-direction detection during resize so bars never flicker.
+  const scrollResizeObserver =
+    typeof ResizeObserver === 'function' ? new ResizeObserver(suppressScroll) : null;
+  scrollResizeObserver?.observe(scrollContainer);
+
   container.addEventListener('click', onClick, true);
   scrollContainer.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', suppressScroll);
   document.addEventListener('keydown', onKeyDown);
 
   return {
@@ -775,8 +822,10 @@ export function createPreviewEngine({ container, scrollContainer, callbacks = {}
     },
 
     destroy() {
+      scrollResizeObserver?.disconnect();
       container.removeEventListener('click', onClick, true);
       scrollContainer.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', suppressScroll);
       document.removeEventListener('keydown', onKeyDown);
       scrollContainer.querySelector('#momo-backlinks')?.remove();
       scrollContainer.classList.remove('has-backlinks');

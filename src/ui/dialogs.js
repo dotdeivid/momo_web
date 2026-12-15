@@ -108,11 +108,11 @@ export function openPopupMenu({ anchor, groups, alignRight = false, onSelect }) 
   };
 }
 
-function openDialog({ maxWidth = 580, build, onDismissValue = null }) {
+function openDialog({ maxWidth = 580, alignTop = false, build, onDismissValue = null }) {
   return new Promise((resolve) => {
     const previousFocus = document.activeElement;
     const scrim = document.createElement('div');
-    scrim.className = 'momo-scrim';
+    scrim.className = alignTop ? 'momo-scrim align-top' : 'momo-scrim';
 
     const card = document.createElement('div');
     card.className = 'momo-card';
@@ -120,11 +120,23 @@ function openDialog({ maxWidth = 580, build, onDismissValue = null }) {
     card.setAttribute('role', 'dialog');
     card.setAttribute('aria-modal', 'true');
 
+    const vv = window.visualViewport;
+    function syncViewportInset() {
+      if (!vv) return;
+      const kb = Math.max(0, Math.round(window.innerHeight - (vv.height + vv.offsetTop)));
+      scrim.style.setProperty('--kb-inset', `${kb}px`);
+    }
+    syncViewportInset();
+    vv?.addEventListener('resize', syncViewportInset);
+    vv?.addEventListener('scroll', syncViewportInset);
+
     let closed = false;
     function close(value) {
       if (closed) return;
       closed = true;
       document.removeEventListener('keydown', onKey);
+      vv?.removeEventListener('resize', syncViewportInset);
+      vv?.removeEventListener('scroll', syncViewportInset);
       scrim.remove();
       if (previousFocus && typeof previousFocus.focus === 'function') {
         previousFocus.focus();
@@ -712,6 +724,7 @@ export function showRecentDialog(recents) {
 export function showFindFileDialog(entries) {
   return openDialog({
     maxWidth: 560,
+    alignTop: true,
     onDismissValue: null,
     build(card, close) {
       const header = document.createElement('div');

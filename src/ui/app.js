@@ -1,10 +1,10 @@
 /**
- * Main Momo Web application shell: coordinates session, workspace, preview,
- * editor, sidebar, appearance, keyboard shortcuts and optional DocumentViewers.
+ * Main Momo Web application shell: coordinates document tabs, workspace, preview,
+ * editor, sidebar, appearance, keyboard shortcuts and inline DocumentViewers.
  */
 
 import { appearanceCssVars, clampTextScale, fontById, styleById, themeById } from '../config/themes.js';
-import { createDocumentSession } from '../core/document_session.js';
+import { createDocumentTabs } from '../core/document_tabs.js';
 import {
   addRecentEntry,
   clearExternalFileHandle,
@@ -54,6 +54,7 @@ import { createTopBar } from './top_bar.js';
 const AUTOSAVE_DELAY_MS = 1500;
 const SAVED_VISIBLE_MS = 2000;
 const MOBILE_BREAKPOINT = 768;
+const IMAGE_RESOLVE_CONCURRENCY = 4;
 
 export function createApp({ mountEl, viewers = [] }) {
   const store = createSettingsStore();
@@ -62,7 +63,13 @@ export function createApp({ mountEl, viewers = [] }) {
     for (const ext of v.extensions || []) extraExtensions.add(ext);
   }
   const workspace = createWorkspace({ extraExtensions });
-  const session = createDocumentSession();
+  const tabs = createDocumentTabs({ store });
+
+  const activeTab = () => tabs.active;
+  const activeSession = () => tabs.active.session;
+  const hasActiveDoc = () => Boolean(tabs.active.hasDoc);
+  const isViewing = () => Boolean(tabs.active.viewer);
+  const activeHistory = () => tabs.active.history;
 
   const savedApp = store.loadAppearance();
   let appearance = {
@@ -75,7 +82,6 @@ export function createApp({ mountEl, viewers = [] }) {
   const savedSession = store.loadSession();
 
   let booting = true;
-  let hasActiveDoc = false;
   let sidebarOpen =
     savedSession.sidebarOpen !== null
       ? savedSession.sidebarOpen
@@ -98,12 +104,26 @@ export function createApp({ mountEl, viewers = [] }) {
   let savedTimer = null;
   let docGeneration = 0;
   let folderToastShown = false;
-  let activePdfClose = null;
+
+  // Inline viewer state for the active tab
+  let activeViewerClose = null;
+  let activeViewerRefresh = null;
+  let mountedViewerTabKey = null;
+  let mountedViewerFileId = null;
+  let suppressViewerOnClose = false;
+
   const resolvedImages = new Map();
-  const history = [];
   let previewSearchStatus = { current: 0, total: 0 };
   let editorHits = [];
   let editorActiveHit = -1;
+
+  // Serialized queue so rapid taps on tabs, links or files never interleave state transitions.
+  let openChain = Promise.resolve();
+  function runOpenSerial(fn) {
+    const next = openChain.then(fn, fn);
+    openChain = next.catch(() => {});
+    return next;
+  }
 
   // ---- Appearance ----------------------------------------------------------------------------
 
@@ -129,6 +149,7 @@ export function createApp({ mountEl, viewers = [] }) {
       });
     }
     preview?.refreshMermaidForTheme(prevDark !== resolved.theme.isDark);
+    activeViewerRefresh?.();
   }
 
   // ---- Shell DOM -----------------------------------------------------------------------------
@@ -172,6 +193,11 @@ export function createApp({ mountEl, viewers = [] }) {
   previewContent.className = 'preview-content';
   previewScroll.appendChild(previewContent);
 
+  // Inline viewer stage (covers active tab's editor/preview while keeping top bar & sidebar)
+  const viewerStage = document.createElement('div');
+  viewerStage.className = 'viewer-stage';
+  viewerStage.hidden = true;
+
   // Drop overlay
   const dropOverlay = document.createElement('div');
   dropOverlay.className = 'drop-overlay';
@@ -192,16 +218,18 @@ export function createApp({ mountEl, viewers = [] }) {
 
   const editorView = createEditorView({
     onTyping(val) {
-      session.recordTyping(val);
+      const sess = activeSession();
+      sess.recordTyping(val);
       scheduleDraft();
       scheduleAutosave();
-      if (findOpen && session.mode === 'edit') searchEditor(findBar.query, { keepActive: true });
+      if (findOpen && sess.mode === 'edit') searchEditor(findBar.query, { keepActive: true });
     },
     onAtomicValue(val) {
-      session.applyAtomic(val);
+      const sess = activeSession();
+      sess.applyAtomic(val);
       scheduleDraft();
       scheduleAutosave();
-      if (findOpen && session.mode === 'edit') searchEditor(findBar.query, { keepActive: true });
+      if (findOpen && sess.mode === 'edit') searchEditor(findBar.query, { keepActive: true });
     },
   });
   editorView.el.hidden = true;
@@ -214,7 +242,7 @@ export function createApp({ mountEl, viewers = [] }) {
     callbacks: {
       onSearchStatus(status) {
         previewSearchStatus = status;
-        if (findOpen && session.mode === 'preview') findBar.setStatus(status);
+        if (findOpen && activeSession().mode === 'preview') findBar.setStatus(status);
       },
       onLink(href) {
         void handleLink(href);
@@ -231,15 +259,21 @@ export function createApp({ mountEl, viewers = [] }) {
         }
       },
       onTask({ line, checked }) {
-        const nextText = MarkdownFormat.setTaskChecked(session.text, line, checked);
+        const sess = activeSession();
+        const nextText = MarkdownFormat.setTaskChecked(sess.text, line, checked);
         if (nextText !== null) {
-          session.applyAtomic({ text: nextText, start: session.selectionStart, end: session.selectionEnd });
-          preview.render(session.text);
+          sess.applyAtomic({
+            text: nextText,
+            start: sess.selectionStart,
+            end: sess.selectionEnd,
+          });
+          preview.render(sess.text);
+          scheduleDraft();
           scheduleAutosave();
         }
       },
       onScrollDir(dir) {
-        if (!hasActiveDoc || session.mode !== 'preview') return;
+        if (!hasActiveDoc() || isViewing() || activeSession().mode !== 'preview') return;
         const nextHidden = dir === 'down';
         if (nextHidden !== barsHidden) {
           barsHidden = nextHidden;
@@ -263,17 +297,30 @@ export function createApp({ mountEl, viewers = [] }) {
     onBack() {
       void goBack();
     },
+    onSelectTab(index) {
+      void switchTab(index);
+    },
+    onCloseTab(index) {
+      void closeTabAt(index);
+    },
+    onAddTab() {
+      void addNewTab();
+    },
     onUndo() {
-      if (session.undo()) {
-        editorView.setValue(session.text, session.selectionStart, session.selectionEnd);
-        if (session.mode === 'preview') preview.render(session.text);
+      const sess = activeSession();
+      if (sess.undo()) {
+        editorView.setValue(sess.text, sess.selectionStart, sess.selectionEnd);
+        if (sess.mode === 'preview') preview.render(sess.text);
+        scheduleDraft();
         scheduleAutosave();
       }
     },
     onRedo() {
-      if (session.redo()) {
-        editorView.setValue(session.text, session.selectionStart, session.selectionEnd);
-        if (session.mode === 'preview') preview.render(session.text);
+      const sess = activeSession();
+      if (sess.redo()) {
+        editorView.setValue(sess.text, sess.selectionStart, sess.selectionEnd);
+        if (sess.mode === 'preview') preview.render(sess.text);
+        scheduleDraft();
         scheduleAutosave();
       }
     },
@@ -427,7 +474,7 @@ export function createApp({ mountEl, viewers = [] }) {
   }
 
   barsWrap.append(topBar.el, formatTop.el, findBar.el);
-  bodyStage.append(welcomeView, editorView.el, previewScroll);
+  bodyStage.append(welcomeView, editorView.el, previewScroll, viewerStage);
   mainCol.append(barsWrap, bodyStage, formatBottom.el);
   shell.append(sidebar.scrimEl, sidebar.el, mainCol, saveCopyFab, dropOverlay);
 
@@ -438,59 +485,140 @@ export function createApp({ mountEl, viewers = [] }) {
   // ---- State rendering -----------------------------------------------------------------------
 
   function renderChrome() {
-    const previewing = session.mode === 'preview';
-    const editing = hasActiveDoc && !previewing;
+    const tab = activeTab();
+    const sess = tab.session;
+    const hasDoc = Boolean(tab.hasDoc);
+    const viewing = Boolean(tab.viewer);
+    const previewing = sess.mode === 'preview';
+    const editing = hasDoc && !viewing && !previewing;
     const hasWorkspace = workspace.hasWorkspace;
 
-    welcomeView.hidden = booting || hasActiveDoc;
+    welcomeView.hidden = booting || hasDoc || viewing;
     editorView.el.hidden = !editing;
-    previewScroll.hidden = !(hasActiveDoc && previewing);
+    previewScroll.hidden = !(hasDoc && !viewing && previewing);
+    viewerStage.hidden = !viewing;
     sidebar.el.hidden = !hasWorkspace;
     sidebar.scrimEl.hidden = !hasWorkspace;
 
     formatTop.setVisible(editing);
     formatBottom.setVisible(editing);
-    laser.setEnabled(laserOn && hasActiveDoc && previewing);
+    laser.setEnabled(laserOn && hasDoc && !viewing && previewing);
 
-    const hideBars = barsHidden && hasActiveDoc && previewing;
+    const hideBars = barsHidden && hasDoc && !viewing && previewing;
     topBar.update({
-      hasDoc: hasActiveDoc,
+      tabs: tabs.tabs.map((t) => ({
+        name: t.label,
+        dirty: t.isDirty,
+      })),
+      currentTab: tabs.activeIndex,
+      showTabs: !booting && tabs.showTabs,
+      viewing,
+      hasDoc,
       canShowSidebar: hasWorkspace,
       canFindFiles: hasWorkspace,
-      hasHistory: history.length > 0,
-      fileName: session.name,
-      dirty: session.isDirty,
+      hasHistory: tab.history.length > 0,
+      dirty: sess.isDirty,
       saved: justSaved,
       saving: savingCount > 0,
-      readOnly: session.readOnly,
-      canUndo: session.canUndo,
-      canRedo: session.canRedo,
+      readOnly: sess.readOnly,
+      canUndo: sess.canUndo,
+      canRedo: sess.canRedo,
       laserOn,
       previewing,
       hidden: hideBars,
     });
     findBar.setHidden(hideBars);
 
-    saveCopyFab.hidden = !(hasActiveDoc && session.readOnly && session.isDirty);
+    saveCopyFab.hidden = !(hasDoc && !viewing && sess.readOnly && sess.isDirty);
     saveCopyFab.classList.toggle('edit-phone', editing);
 
+    const currentSidebarId = viewing ? tab.viewer.id : hasDoc ? sess.id : null;
     sidebar.update({
       workspaceName: workspace.workspaceName,
       entries,
       folder: currentFolder,
-      currentId: hasActiveDoc ? session.id : null,
-      outsideWorkspace: hasActiveDoc && workspace.hasWorkspace && !workspace.isInWorkspace(session.id),
+      currentId: currentSidebarId,
+      outsideWorkspace:
+        Boolean(currentSidebarId) &&
+        workspace.hasWorkspace &&
+        !workspace.isInWorkspace(currentSidebarId),
       canManage: workspace.canManageFiles(),
       canRefresh: workspace.hasWritableFolder,
       open: hasWorkspace && sidebarOpen,
     });
   }
 
-  session.subscribe(() => {
+  tabs.subscribe(() => {
     renderChrome();
   });
 
-  // ---- Document & workspace workflows --------------------------------------------------------
+  // ---- Inline Viewer Management --------------------------------------------------------------
+
+  function unmountViewerDOM({ notifyModel = false } = {}) {
+    if (activeViewerClose) {
+      const prevSuppress = suppressViewerOnClose;
+      suppressViewerOnClose = !notifyModel;
+      try {
+        activeViewerClose();
+      } finally {
+        suppressViewerOnClose = prevSuppress;
+      }
+    }
+    activeViewerClose = null;
+    activeViewerRefresh = null;
+    mountedViewerTabKey = null;
+    mountedViewerFileId = null;
+    viewerStage.textContent = '';
+  }
+
+  async function syncActiveViewer() {
+    const tab = activeTab();
+    const v = tab.viewer;
+    if (!v) {
+      unmountViewerDOM({ notifyModel: false });
+      return;
+    }
+    if (mountedViewerTabKey === tab.key && mountedViewerFileId === v.id) {
+      return;
+    }
+    unmountViewerDOM({ notifyModel: false });
+    const ext = v.ext ? v.ext.replace(/^\./, '') : extensionOf(v.name);
+    const viewerPlugin = findViewerForExtension(viewers, ext);
+    if (!viewerPlugin) {
+      tabs.closeViewer();
+      return;
+    }
+    mountedViewerTabKey = tab.key;
+    mountedViewerFileId = v.id;
+    await viewerPlugin.open({
+      container: viewerStage,
+      entry: v,
+      readBytes: (id) => workspace.readBytes(id),
+      getAppearance: () => appearance,
+      isOriginal: (id) => store.isPdfOriginal(id),
+      setOriginal: (id, val) => store.setPdfOriginal(id, val),
+      onToast: (msg) => showToast(msg),
+      registerClose: (fn) => {
+        activeViewerClose = fn;
+      },
+      registerRefresh: (fn) => {
+        activeViewerRefresh = fn;
+      },
+      onClose: () => {
+        activeViewerClose = null;
+        activeViewerRefresh = null;
+        mountedViewerTabKey = null;
+        mountedViewerFileId = null;
+        if (!suppressViewerOnClose) {
+          tabs.closeViewer();
+          enterActiveTabContent();
+        }
+      },
+    });
+    renderChrome();
+  }
+
+  // ---- Document, Tabs & Workspace Workflows --------------------------------------------------
 
   function confirmSaved() {
     if (savedTimer !== null) clearTimeout(savedTimer);
@@ -502,40 +630,70 @@ export function createApp({ mountEl, viewers = [] }) {
     }, SAVED_VISIBLE_MS);
   }
 
-  function writeDraftNow() {
-    if (!hasActiveDoc) return;
-    if (session.isDirty) {
+  function writeDraftForTab(tab) {
+    if (!tab || !tab.hasDoc) return;
+    const key = tab.draftKey;
+    if (tab.session.isDirty) {
       store.saveDraft({
-        key: session.id || 'untitled',
-        name: session.name,
-        text: session.text,
+        key,
+        name: tab.session.name,
+        text: tab.session.text,
       });
     } else {
-      store.clearDraft();
+      store.clearDraft(key);
     }
+  }
+
+  function writeDraftNow() {
+    if (draftTimer !== null) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    writeDraftForTab(activeTab());
+  }
+
+  function flushAllTabs() {
+    if (draftTimer !== null) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    rememberPosition();
+    for (const t of tabs.tabs) {
+      writeDraftForTab(t);
+    }
+    persistSessionNow();
+    tabs.persist();
   }
 
   function scheduleDraft() {
     if (draftTimer !== null) clearTimeout(draftTimer);
     draftTimer = setTimeout(() => {
       draftTimer = null;
-      writeDraftNow();
+      writeDraftForTab(activeTab());
     }, 800);
   }
 
   function persistSessionNow() {
+    const tab = activeTab();
+    const sess = tab.session;
     store.saveSession({
-      lastFileId: hasActiveDoc ? session.id : null,
-      lastMode: hasActiveDoc ? session.mode : 'preview',
+      lastFileId: tab.hasDoc ? sess.id : null,
+      lastMode: tab.hasDoc ? sess.mode : 'preview',
       currentFolder,
       sidebarOpen,
     });
+    tabs.persist();
   }
 
   function rememberPosition() {
-    if (!hasActiveDoc || !session.id) return;
-    const line = session.mode === 'preview' ? preview.topLine() : editorView.topLine();
-    store.setPosition(session.id, line);
+    const tab = activeTab();
+    if (!tab.hasDoc || tab.viewer) return;
+    const sess = tab.session;
+    const line = sess.mode === 'preview' ? preview.topLine() : editorView.topLine();
+    tab.line = line;
+    if (sess.id) {
+      store.setPosition(sess.id, line);
+    }
   }
 
   function resetImages() {
@@ -549,7 +707,7 @@ export function createApp({ mountEl, viewers = [] }) {
   }
 
   async function updateBacklinks() {
-    const id = hasActiveDoc ? session.id : null;
+    const id = hasActiveDoc() && !isViewing() ? activeSession().id : null;
     if (!id || !workspace.hasWorkspace || !workspace.isInWorkspace(id)) {
       activeBacklinks = [];
       preview.setBacklinks([]);
@@ -566,86 +724,220 @@ export function createApp({ mountEl, viewers = [] }) {
     }
   }
 
+  async function flushPendingAutosaveForTab(tab) {
+    if (!tab?.hasDoc) return;
+    const sess = tab.session;
+    if (sess.readOnly || sess.isUntitled || !sess.isDirty || !sess.id) return;
+    if (autosaveTimer !== null) {
+      clearTimeout(autosaveTimer);
+      autosaveTimer = null;
+    }
+    const targetId = sess.id;
+    const targetName = sess.name;
+    const snapshot = sess.text;
+    try {
+      await workspace.writeDocument(targetId, sess.textForSave);
+      if (sess.id === targetId) {
+        sess.markSaved({ id: targetId, name: targetName, savedText: snapshot });
+        if (!sess.isDirty) store.clearDraft(targetId);
+      }
+    } catch {
+      if (sess.id === targetId) sess.markReadOnly();
+    }
+  }
+
+  function leaveActiveTab({ skipDraft = false } = {}) {
+    rememberPosition();
+    if (!skipDraft) writeDraftNow();
+    void flushPendingAutosaveForTab(activeTab());
+    if (autosaveTimer !== null) {
+      clearTimeout(autosaveTimer);
+      autosaveTimer = null;
+    }
+    justSaved = false;
+    unmountViewerDOM({ notifyModel: false });
+    resetImages();
+    laser.clear();
+    barsHidden = false;
+    closeFind();
+  }
+
+  function enterActiveTabContent({ anchor = '' } = {}) {
+    const tab = activeTab();
+    const sess = tab.session;
+
+    if (tab.viewer) {
+      showInSidebar(tab.viewer.id);
+      renderChrome();
+      void syncActiveViewer();
+      return;
+    }
+
+    unmountViewerDOM({ notifyModel: false });
+
+    if (!tab.hasDoc) {
+      editorView.setValue('', 0, 0, { preserveScroll: false });
+      renderChrome();
+      return;
+    }
+
+    editorView.setValue(sess.text, sess.selectionStart, sess.selectionEnd, {
+      preserveScroll: false,
+    });
+    if (sess.id) showInSidebar(sess.id);
+    const savedLine = sess.id ? store.getPosition(sess.id) || tab.line : tab.line;
+    persistSessionNow();
+    renderChrome();
+
+    if (sess.mode === 'preview') {
+      preview.render(sess.text, { force: true });
+      requestAnimationFrame(() => {
+        if (!anchor || !preview.scrollToAnchor(anchor)) {
+          preview.scrollToLine(savedLine);
+        }
+      });
+      void updateBacklinks();
+    } else {
+      requestAnimationFrame(() => {
+        editorView.scrollToLine(savedLine);
+        editorView.focus();
+      });
+    }
+  }
+
+  async function _activateTab(index) {
+    if (index < 0 || index >= tabs.count || index === tabs.activeIndex) return;
+    leaveActiveTab();
+    tabs.select(index);
+    enterActiveTabContent();
+  }
+
+  function switchTab(index) {
+    return runOpenSerial(() => _activateTab(index));
+  }
+
+  function addNewTab() {
+    return runOpenSerial(async () => {
+      leaveActiveTab();
+      tabs.addTab();
+      enterActiveTabContent();
+    });
+  }
+
+  function closeTabAt(index) {
+    return runOpenSerial(async () => {
+      if (index < 0 || index >= tabs.count) return;
+      if (index !== tabs.activeIndex) {
+        await _activateTab(index);
+      }
+      if (!(await confirmDiscard())) return;
+      leaveActiveTab({ skipDraft: true });
+      tabs.closeAt(tabs.activeIndex);
+      enterActiveTabContent();
+    });
+  }
+
   async function confirmDiscard() {
-    if (!hasActiveDoc || !session.isDirty) return true;
-    const choice = await askUnsavedChanges(session.name);
+    const tab = activeTab();
+    const sess = tab.session;
+    if (!tab.hasDoc || !sess.isDirty) return true;
+    const choice = await askUnsavedChanges(sess.name);
     if (choice === 'save') return saveDocument();
     if (choice === 'discard') {
-      store.clearDraft();
+      store.clearDraft(tab.draftKey);
       return true;
     }
     return false;
   }
 
-  async function offerDraftRecovery() {
-    const draft = store.getDraft();
+  async function confirmDiscardAllTabs() {
+    for (let i = 0; i < tabs.count; i++) {
+      const t = tabs.tabs[i];
+      if (t.hasDoc && t.session.isDirty) {
+        await _activateTab(i);
+        if (!(await confirmDiscard())) return false;
+      }
+    }
+    return true;
+  }
+
+  async function offerDraftRecoveryForActiveTab() {
+    const tab = activeTab();
+    const sess = tab.session;
+    const expectedKey = tab.draftKey;
+    const draft = store.getDraft(expectedKey);
     if (!draft) return;
-    const expectedKey = hasActiveDoc ? session.id || 'untitled' : 'untitled';
-    if (draft.key !== expectedKey) return;
-    if (hasActiveDoc && draft.text === session.text) {
-      store.clearDraft();
+    if (tab.hasDoc && draft.text === sess.text) {
+      store.clearDraft(expectedKey);
       return;
     }
     const recover = await askRecoverDraft(draft.name);
     if (!recover) {
-      store.clearDraft();
+      store.clearDraft(expectedKey);
       return;
     }
-    if (!hasActiveDoc) {
-      hasActiveDoc = true;
-      session.newDocument();
+    if (!tab.hasDoc) {
+      tabs.setHasDoc(true, tab);
+      sess.newDocument();
     }
-    session.setMode('edit');
-    session.applyAtomic({ text: draft.text, start: draft.text.length, end: draft.text.length });
-    editorView.setValue(session.text, session.selectionStart, session.selectionEnd, {
+    sess.setMode('edit');
+    sess.applyAtomic({ text: draft.text, start: draft.text.length, end: draft.text.length });
+    editorView.setValue(sess.text, sess.selectionStart, sess.selectionEnd, {
       preserveScroll: false,
     });
     persistSessionNow();
     renderChrome();
   }
 
-  async function loadDocument(file, { initialMode = 'preview', anchor = '' } = {}) {
+  async function loadDocumentIntoActiveTab(file, { initialMode = 'preview', anchor = '' } = {}) {
+    const tab = activeTab();
+    const sess = tab.session;
     rememberPosition();
+    unmountViewerDOM({ notifyModel: false });
+    tabs.closeViewer();
     resetImages();
     laser.clear();
     barsHidden = false;
-    hasActiveDoc = true;
-    session.load(file);
-    if (initialMode === 'edit') session.setMode('edit');
-    editorView.setValue(session.text, 0, 0, { preserveScroll: false });
+    tab.restoreFileId = null;
+    tabs.setHasDoc(true, tab);
+    sess.load(file);
+    if (initialMode === 'edit') sess.setMode('edit');
     closeFind();
-    showInSidebar(file.id);
-    persistSessionNow();
-    renderChrome();
-    if (session.mode === 'preview') {
-      preview.render(session.text, { force: true });
-      const savedLine = store.getPosition(file.id);
-      requestAnimationFrame(() => {
-        if (!anchor || !preview.scrollToAnchor(anchor)) {
-          preview.scrollToLine(savedLine);
-        }
-      });
-    } else {
-      const savedLine = store.getPosition(file.id);
-      requestAnimationFrame(() => editorView.scrollToLine(savedLine));
-    }
-    void updateBacklinks();
+    enterActiveTabContent({ anchor });
   }
 
-  async function openById(
+  async function _openById(
     id,
     { fromLink = false, fromBack = false, initialMode = 'preview', anchor = '' } = {},
   ) {
+    const existingIdx = tabs.indexOfFileId(id);
+    if (existingIdx !== -1 && existingIdx !== tabs.activeIndex) {
+      await _activateTab(existingIdx);
+      if (activeTab().viewer && activeTab().viewer.id !== id) {
+        tabs.closeViewer();
+        enterActiveTabContent({ anchor });
+      } else if (anchor && activeSession().mode === 'preview') {
+        preview.scrollToAnchor(anchor);
+      }
+      return true;
+    }
+    if (existingIdx === tabs.activeIndex && activeTab().viewer && activeTab().fileId === id) {
+      tabs.closeViewer();
+      enterActiveTabContent({ anchor });
+      return true;
+    }
+
     if (!(await confirmDiscard())) return false;
-    const previousId = hasActiveDoc ? session.id : null;
+    const tab = activeTab();
+    const previousId = tab.hasDoc ? tab.session.id : null;
     try {
       const file = await workspace.readDocument(id);
-      await loadDocument(file, { initialMode, anchor });
+      await loadDocumentIntoActiveTab(file, { initialMode, anchor });
       if (fromLink && previousId && previousId !== id) {
-        history.push(previousId);
+        tab.history.push({ id: previousId });
         renderChrome();
       } else if (!fromBack && !fromLink) {
-        history.length = 0;
+        tab.history.length = 0;
         renderChrome();
       }
       return true;
@@ -655,30 +947,53 @@ export function createApp({ mountEl, viewers = [] }) {
     }
   }
 
-  async function goBack() {
-    if (!history.length) return;
-    const prev = history[history.length - 1];
-    const ok = await openById(prev, { fromBack: true });
-    if (ok) {
-      history.pop();
-      renderChrome();
-    }
+  function openById(id, opts) {
+    return runOpenSerial(() => _openById(id, opts));
   }
 
-  async function startNewDocument() {
-    if (!(await confirmDiscard())) return;
-    rememberPosition();
-    resetImages();
-    laser.clear();
-    history.length = 0;
-    barsHidden = false;
-    hasActiveDoc = true;
-    session.newDocument();
-    editorView.setValue('', 0, 0, { preserveScroll: false });
-    closeFind();
-    persistSessionNow();
-    renderChrome();
-    requestAnimationFrame(() => editorView.focus());
+  function goBack() {
+    return runOpenSerial(async () => {
+      if (isViewing()) {
+        unmountViewerDOM({ notifyModel: false });
+        tabs.closeViewer();
+        enterActiveTabContent();
+        return;
+      }
+      const hist = activeHistory();
+      if (!hist.length) return;
+      const prev = hist[hist.length - 1];
+      const prevId = typeof prev === 'string' ? prev : prev.id;
+      const ok = await _openById(prevId, { fromBack: true });
+      if (ok) {
+        hist.pop();
+        renderChrome();
+      }
+    });
+  }
+
+  function startNewDocument() {
+    return runOpenSerial(async () => {
+      if (isViewing()) {
+        unmountViewerDOM({ notifyModel: false });
+        tabs.closeViewer();
+      }
+      if (!(await confirmDiscard())) return;
+      const tab = activeTab();
+      rememberPosition();
+      resetImages();
+      laser.clear();
+      tab.history.length = 0;
+      tab.line = 0;
+      tab.restoreFileId = null;
+      barsHidden = false;
+      tabs.setHasDoc(true, tab);
+      tab.session.newDocument();
+      editorView.setValue('', 0, 0, { preserveScroll: false });
+      closeFind();
+      persistSessionNow();
+      renderChrome();
+      requestAnimationFrame(() => editorView.focus());
+    });
   }
 
   /** Runs [work] while the top bar shows "Saving…" and a visible toast guards leaving. */
@@ -811,8 +1126,11 @@ export function createApp({ mountEl, viewers = [] }) {
   }
 
   async function chooseFolder() {
+    if (!(await confirmDiscardAllTabs())) return;
     const picked = await workspace.openFolder();
     if (!picked) return;
+    leaveActiveTab({ skipDraft: true });
+    tabs.resetAll();
     const persistPromise = Promise.all([
       persistWorkspaceStorage(),
       clearExternalFileHandle(),
@@ -822,19 +1140,16 @@ export function createApp({ mountEl, viewers = [] }) {
     currentFolder = '';
     sidebarOpen = true;
     persistSessionNow();
-    if (!hasActiveDoc && entries && entries.length) {
+    if (entries && entries.length) {
       const firstMd = entries.find((e) => !findViewerForExtension(viewers, e.ext));
       if (firstMd) {
-        await openById(firstMd.id);
+        await _openById(firstMd.id);
         if (window.innerWidth < MOBILE_BREAKPOINT) sidebarOpen = false;
         persistSessionNow();
         renderChrome();
         await persistPromise;
         return;
       }
-    } else if (hasActiveDoc && session.mode === 'preview') {
-      preview.render(session.text, { force: true });
-      void updateBacklinks();
     }
     renderChrome();
     await persistPromise;
@@ -850,7 +1165,7 @@ export function createApp({ mountEl, viewers = [] }) {
       if (!added) return;
       entries = workspace.listEntries();
       renderChrome();
-      if (hasActiveDoc) void updateBacklinks();
+      if (hasActiveDoc() && !isViewing()) void updateBacklinks();
       if (!workspace.getRootHandle()) void appendWorkspaceSnapshotItems(added.ids);
       const filesLabel = added.files === 1 ? '1 file' : `${added.files} files`;
       showToast(
@@ -879,28 +1194,30 @@ export function createApp({ mountEl, viewers = [] }) {
         );
       if (folderGone) currentFolder = '';
       renderChrome();
-      if (hasActiveDoc) void updateBacklinks();
+      if (hasActiveDoc() && !isViewing()) void updateBacklinks();
       if (notify) showToast('Folder refreshed');
     } catch {
       if (notify) showToast('Could not refresh the folder.');
     }
   }
 
-  async function openSingleFile() {
-    if (!(await confirmDiscard())) return;
-    try {
-      const file = await workspace.openSingleFile();
-      if (!file) return;
-      const persistPromise = persistExternalStorage(file.id);
-      history.length = 0;
-      await loadDocument(file);
-      if (window.innerWidth < MOBILE_BREAKPOINT) sidebarOpen = false;
-      persistSessionNow();
-      renderChrome();
-      await persistPromise;
-    } catch (err) {
-      showToast(err?.message || 'Could not open the file.');
-    }
+  function openSingleFile() {
+    return runOpenSerial(async () => {
+      if (!(await confirmDiscard())) return;
+      try {
+        const file = await workspace.openSingleFile();
+        if (!file) return;
+        const persistPromise = persistExternalStorage(file.id);
+        activeTab().history.length = 0;
+        await loadDocumentIntoActiveTab(file);
+        if (window.innerWidth < MOBILE_BREAKPOINT) sidebarOpen = false;
+        persistSessionNow();
+        renderChrome();
+        await persistPromise;
+      } catch (err) {
+        showToast(err?.message || 'Could not open the file.');
+      }
+    });
   }
 
   function withMarkdownExt(entered) {
@@ -915,20 +1232,22 @@ export function createApp({ mountEl, viewers = [] }) {
   }
 
   async function saveDocument() {
-    if (!hasActiveDoc) return false;
-    if (session.readOnly) return saveCopy();
-    if (session.isUntitled) {
+    const tab = activeTab();
+    const sess = tab.session;
+    if (!tab.hasDoc) return false;
+    if (sess.readOnly) return saveCopy();
+    if (sess.isUntitled) {
       return workspace.hasWritableFolder ? saveInWorkspace() : saveAs();
     }
     try {
-      const snapshot = session.text;
-      await workspace.writeDocument(session.id, session.textForSave);
-      session.markSaved({ id: session.id, name: session.name, savedText: snapshot });
-      if (!session.isDirty) store.clearDraft();
+      const snapshot = sess.text;
+      await workspace.writeDocument(sess.id, sess.textForSave);
+      sess.markSaved({ id: sess.id, name: sess.name, savedText: snapshot });
+      if (!sess.isDirty) store.clearDraft(tab.draftKey);
       confirmSaved();
       return true;
     } catch {
-      session.markReadOnly();
+      sess.markReadOnly();
       return saveCopy();
     }
   }
@@ -944,20 +1263,24 @@ export function createApp({ mountEl, viewers = [] }) {
   }
 
   async function saveInWorkspace({ title = 'Save document', message = null } = {}) {
+    const tab = activeTab();
+    const sess = tab.session;
+    const prevDraftKey = tab.draftKey;
     const entered = await askFileName({
       title,
       message,
-      initial: session.suggestedFileName,
+      initial: sess.suggestedFileName,
       actionLabel: 'Save',
     });
     if (!entered) return false;
     const fileName = withMarkdownExt(entered);
     try {
-      const snapshot = session.text;
-      const ref = await workspace.createInWorkspace(fileName, session.textForSave);
+      const snapshot = sess.text;
+      const ref = await workspace.createInWorkspace(fileName, sess.textForSave);
       entries = workspace.listEntries();
-      session.markSaved({ id: ref.id, name: ref.name, savedText: snapshot });
-      store.clearDraft();
+      sess.markSaved({ id: ref.id, name: ref.name, savedText: snapshot });
+      store.clearDraft(prevDraftKey);
+      store.clearDraft(ref.id);
       persistSessionNow();
       confirmSaved();
       renderChrome();
@@ -972,17 +1295,21 @@ export function createApp({ mountEl, viewers = [] }) {
   }
 
   async function saveAs() {
+    const tab = activeTab();
+    const sess = tab.session;
+    const prevDraftKey = tab.draftKey;
     try {
-      const snapshot = session.text;
-      const res = await workspace.saveAsFile(session.suggestedFileName, session.textForSave);
+      const snapshot = sess.text;
+      const res = await workspace.saveAsFile(sess.suggestedFileName, sess.textForSave);
       if (!res) return false;
       if (res.downloaded) {
         showToast(`Downloaded ${res.name}`);
         confirmSaved();
         return true;
       }
-      session.markSaved({ id: res.id, name: res.name, savedText: snapshot });
-      store.clearDraft();
+      sess.markSaved({ id: res.id, name: res.name, savedText: snapshot });
+      store.clearDraft(prevDraftKey);
+      store.clearDraft(res.id);
       persistSessionNow();
       confirmSaved();
       return true;
@@ -994,45 +1321,48 @@ export function createApp({ mountEl, viewers = [] }) {
 
   function scheduleAutosave() {
     if (autosaveTimer !== null) clearTimeout(autosaveTimer);
-    if (!hasActiveDoc || session.readOnly || session.isUntitled || !session.isDirty) return;
+    const sess = activeSession();
+    if (!hasActiveDoc() || sess.readOnly || sess.isUntitled || !sess.isDirty) return;
     autosaveTimer = setTimeout(() => void runAutosave(), AUTOSAVE_DELAY_MS);
   }
 
   async function runAutosave() {
-    if (autosaving || !hasActiveDoc || session.readOnly || session.isUntitled || !session.isDirty) {
+    const tab = activeTab();
+    const sess = tab.session;
+    if (autosaving || !tab.hasDoc || sess.readOnly || sess.isUntitled || !sess.isDirty) {
       return;
     }
     autosaving = true;
-    const targetId = session.id;
-    const targetName = session.name;
-    const snapshot = session.text;
-    const generation = docGeneration;
+    const targetId = sess.id;
+    const targetName = sess.name;
+    const snapshot = sess.text;
     try {
-      await workspace.writeDocument(targetId, session.textForSave);
-      if (session.id === targetId && generation === docGeneration) {
-        session.markSaved({ id: targetId, name: targetName, savedText: snapshot });
-        if (!session.isDirty) {
-          store.clearDraft();
-          confirmSaved();
+      await workspace.writeDocument(targetId, sess.textForSave);
+      if (sess.id === targetId) {
+        sess.markSaved({ id: targetId, name: targetName, savedText: snapshot });
+        if (!sess.isDirty) {
+          store.clearDraft(targetId);
+          if (tab === activeTab()) confirmSaved();
         }
       }
     } catch {
-      if (session.id === targetId) session.markReadOnly();
+      if (sess.id === targetId) sess.markReadOnly();
     } finally {
       autosaving = false;
-      if (session.id === targetId && !session.readOnly && session.isDirty) {
+      if (tab === activeTab() && sess.id === targetId && !sess.readOnly && sess.isDirty) {
         scheduleAutosave();
       }
     }
   }
 
   async function toggleMode() {
-    if (!hasActiveDoc) return;
+    if (!hasActiveDoc() || isViewing()) return;
+    const sess = activeSession();
     barsHidden = false;
-    if (session.mode === 'preview') {
+    if (sess.mode === 'preview') {
       const line = preview.topLine();
-      session.setMode('edit');
-      editorView.setValue(session.text, session.selectionStart, session.selectionEnd, {
+      sess.setMode('edit');
+      editorView.setValue(sess.text, sess.selectionStart, sess.selectionEnd, {
         preserveScroll: false,
       });
       renderChrome();
@@ -1043,9 +1373,9 @@ export function createApp({ mountEl, viewers = [] }) {
     } else {
       const line = editorView.topLine();
       editorView.blur();
-      session.setMode('preview');
+      sess.setMode('preview');
       renderChrome();
-      preview.render(session.text);
+      preview.render(sess.text);
       requestAnimationFrame(() => preview.scrollToLine(line));
       void updateBacklinks();
     }
@@ -1054,20 +1384,23 @@ export function createApp({ mountEl, viewers = [] }) {
   }
 
   function applyFormat(op) {
-    if (!hasActiveDoc || session.mode !== 'edit') return;
+    const sess = activeSession();
+    if (!hasActiveDoc() || isViewing() || sess.mode !== 'edit') return;
     const current = editorView.getValue();
     const next = op(current);
-    session.applyAtomic(next);
+    sess.applyAtomic(next);
     editorView.setValue(next.text, next.start, next.end);
     editorView.focus();
+    scheduleDraft();
     scheduleAutosave();
     if (findOpen) searchEditor(findBar.query, { keepActive: true });
   }
 
   async function insertImage() {
-    if (!hasActiveDoc || session.mode !== 'edit') return;
+    const sess = activeSession();
+    if (!hasActiveDoc() || isViewing() || sess.mode !== 'edit') return;
     try {
-      const path = await workspace.importImage(session.id);
+      const path = await workspace.importImage(sess.id);
       if (!path) return;
       if (workspace.hasWorkspace) entries = workspace.listEntries();
       applyFormat((v) => MarkdownFormat.image(v, path));
@@ -1078,21 +1411,38 @@ export function createApp({ mountEl, viewers = [] }) {
 
   async function handleImageRequests(srcs) {
     const gen = docGeneration;
-    const pending = srcs.filter((s) => !resolvedImages.has(s));
+    const baseId = activeSession().id;
+    const pending = [];
+    const seen = new Set();
+    for (const s of srcs) {
+      if (!resolvedImages.has(s) && !seen.has(s)) {
+        seen.add(s);
+        pending.push(s);
+      }
+    }
     if (!pending.length) return;
     const batch = {};
     let hasUnresolved = false;
-    for (const src of pending) {
-      try {
-        const url = await workspace.resolveImageUrl(session.id, src);
+    for (let i = 0; i < pending.length; i += IMAGE_RESOLVE_CONCURRENCY) {
+      if (gen !== docGeneration) return;
+      const slice = pending.slice(i, i + IMAGE_RESOLVE_CONCURRENCY);
+      const results = await Promise.all(
+        slice.map(async (src) => {
+          try {
+            const url = await workspace.resolveImageUrl(baseId, src);
+            return { src, url };
+          } catch {
+            return { src, url: null };
+          }
+        }),
+      );
+      for (const { src, url } of results) {
         if (url) {
           resolvedImages.set(src, url);
           batch[src] = url;
         } else {
           hasUnresolved = true;
         }
-      } catch {
-        hasUnresolved = true;
       }
     }
     if (gen !== docGeneration) return;
@@ -1106,49 +1456,51 @@ export function createApp({ mountEl, viewers = [] }) {
     }
   }
 
-  async function openViewer(viewer, entry) {
-    activePdfClose?.();
-    activePdfClose = null;
-    await viewer.open({
-      entry,
-      readBytes: (id) => workspace.readBytes(id),
-      getAppearance: () => appearance,
-      isOriginal: (id) => store.isPdfOriginal(id),
-      setOriginal: (id, val) => store.setPdfOriginal(id, val),
-      onToast: (msg) => showToast(msg),
-      registerClose: (fn) => {
-        activePdfClose = fn;
-      },
-      onClose: () => {
-        activePdfClose = null;
-      },
-    });
+  async function _openViewerEntry(entry) {
+    const existingIdx = tabs.indexOfFileId(entry.id);
+    if (existingIdx !== -1 && tabs.tabs[existingIdx].viewer?.id === entry.id) {
+      if (existingIdx !== tabs.activeIndex) {
+        await _activateTab(existingIdx);
+      }
+      return;
+    }
+    rememberPosition();
+    writeDraftNow();
+    closeFind();
+    barsHidden = false;
+    laser.clear();
+    const ext = entry.ext || extensionOf(entry.name);
+    tabs.showViewer({ id: entry.id, name: entry.name, ext });
+    showInSidebar(entry.id);
     renderChrome();
+    await syncActiveViewer();
   }
 
-  async function handleLink(href) {
+  function handleLink(href) {
     if (/^(https?:|mailto:|tel:)/i.test(href)) {
       window.open(href, '_blank', 'noopener,noreferrer');
-      return;
+      return Promise.resolve();
     }
-    const hashIdx = href.indexOf('#');
-    const anchor = hashIdx >= 0 ? href.slice(hashIdx + 1) : '';
-    const target = href.split('#')[0].split('?')[0];
-    const entry = workspace.resolveWorkspaceEntry(session.id, target);
-    if (!entry) {
-      showToast(`Could not find "${target}".`);
-      return;
-    }
-    const viewer = findViewerForExtension(viewers, entry.ext);
-    if (viewer) {
-      await openViewer(viewer, entry);
-      return;
-    }
-    if (!entry.isMarkdown) {
-      showToast(`Could not open "${entry.name}".`);
-      return;
-    }
-    await openById(entry.id, { fromLink: true, anchor });
+    return runOpenSerial(async () => {
+      const hashIdx = href.indexOf('#');
+      const anchor = hashIdx >= 0 ? href.slice(hashIdx + 1) : '';
+      const target = href.split('#')[0].split('?')[0];
+      const entry = workspace.resolveWorkspaceEntry(activeSession().id, target);
+      if (!entry) {
+        showToast(`Could not find "${target}".`);
+        return;
+      }
+      const viewer = findViewerForExtension(viewers, entry.ext);
+      if (viewer) {
+        await _openViewerEntry(entry);
+        return;
+      }
+      if (!entry.isMarkdown) {
+        showToast(`Could not open "${entry.name}".`);
+        return;
+      }
+      await _openById(entry.id, { fromLink: true, anchor });
+    });
   }
 
   function showInSidebar(id) {
@@ -1159,16 +1511,18 @@ export function createApp({ mountEl, viewers = [] }) {
     }
   }
 
-  async function openFromSidebar(entry, query) {
-    if (window.innerWidth < MOBILE_BREAKPOINT) sidebarOpen = false;
-    const ext = extensionOf(entry.name);
-    const viewer = findViewerForExtension(viewers, ext);
-    if (viewer) {
-      await openViewer(viewer, entry);
-      return;
-    }
-    const ok = await openById(entry.id);
-    if (ok && query) openSearch(query);
+  function openFromSidebar(entry, query) {
+    return runOpenSerial(async () => {
+      if (window.innerWidth < MOBILE_BREAKPOINT) sidebarOpen = false;
+      const ext = entry.ext || extensionOf(entry.name);
+      const viewer = findViewerForExtension(viewers, ext);
+      if (viewer) {
+        await _openViewerEntry(entry);
+        return;
+      }
+      const ok = await _openById(entry.id);
+      if (ok && query) openSearch(query);
+    });
   }
 
   async function manageFromSidebar(entry, action) {
@@ -1182,12 +1536,19 @@ export function createApp({ mountEl, viewers = [] }) {
       try {
         const ref = await workspace.renameDocument(entry.id, renamedName(entry.name, entered));
         entries = workspace.listEntries();
-        if (hasActiveDoc && session.id === entry.id) {
-          session.renamed({ id: ref.id, name: ref.name });
-          persistSessionNow();
+        const prevDraft = store.getDraft(entry.id);
+        if (prevDraft) {
+          store.clearDraft(entry.id);
+          store.saveDraft({ key: ref.id, name: ref.name, text: prevDraft.text });
         }
+        tabs.handleFileRenamed(entry.id, ref.id, ref.name);
+        if (activeTab().viewer?.id === ref.id) {
+          mountedViewerFileId = null;
+          void syncActiveViewer();
+        }
+        persistSessionNow();
         renderChrome();
-        if (hasActiveDoc) void updateBacklinks();
+        if (hasActiveDoc() && !isViewing()) void updateBacklinks();
       } catch {
         showToast('Could not rename the file.');
       }
@@ -1196,15 +1557,19 @@ export function createApp({ mountEl, viewers = [] }) {
       try {
         await workspace.deleteDocument(entry.id);
         entries = workspace.listEntries();
-        if (hasActiveDoc && session.id === entry.id) {
-          resetImages();
-          laser.clear();
-          store.clearDraft();
-          hasActiveDoc = false;
-          session.newDocument();
-          closeFind();
-          persistSessionNow();
-        } else if (hasActiveDoc) {
+        const { activeAffected } = tabs.handleFileDeleted(entry.id);
+        if (activeAffected) {
+          const act = activeTab();
+          if (act.fileId === entry.id) {
+            leaveActiveTab({ skipDraft: true });
+            tabs.closeAt(tabs.activeIndex);
+            enterActiveTabContent();
+          } else {
+            // Only the active tab's inline viewer was deleted; reveal its underlying doc.
+            unmountViewerDOM({ notifyModel: false });
+            enterActiveTabContent();
+          }
+        } else if (hasActiveDoc() && !isViewing()) {
           void updateBacklinks();
         }
         renderChrome();
@@ -1217,7 +1582,7 @@ export function createApp({ mountEl, viewers = [] }) {
   // ---- Search --------------------------------------------------------------------------------
 
   function openSearch(query = null) {
-    if (!hasActiveDoc) return;
+    if (!hasActiveDoc() || isViewing()) return;
     barsHidden = false;
     findOpen = true;
     findBar.setOpen(true, { query, focus: true });
@@ -1237,7 +1602,7 @@ export function createApp({ mountEl, viewers = [] }) {
   }
 
   function runSearch(query) {
-    if (session.mode === 'preview') {
+    if (activeSession().mode === 'preview') {
       editorView.clearHits();
       if (!query) preview.clearSearch();
       else preview.search(query);
@@ -1255,7 +1620,7 @@ export function createApp({ mountEl, viewers = [] }) {
       findBar.setStatus({ current: 0, total: 0 });
       return;
     }
-    const hay = session.text.toLowerCase();
+    const hay = activeSession().text.toLowerCase();
     const needle = query.toLowerCase();
     const found = [];
     for (let i = hay.indexOf(needle); i !== -1; i = hay.indexOf(needle, i + needle.length)) {
@@ -1269,7 +1634,7 @@ export function createApp({ mountEl, viewers = [] }) {
   }
 
   function stepSearch(delta) {
-    if (session.mode === 'preview') {
+    if (activeSession().mode === 'preview') {
       preview.searchStep(delta);
       return;
     }
@@ -1283,6 +1648,7 @@ export function createApp({ mountEl, viewers = [] }) {
 
   async function handleMenuAction(action) {
     barsHidden = false;
+    const sess = activeSession();
     switch (action) {
       case 'new':
         await startNewDocument();
@@ -1302,12 +1668,13 @@ export function createApp({ mountEl, viewers = [] }) {
         await findWorkspaceFile();
         break;
       case 'save_as':
-        if (session.readOnly) await saveCopy();
-        else if (session.isUntitled) await saveDocument();
+        if (!hasActiveDoc() || isViewing()) break;
+        if (sess.readOnly) await saveCopy();
+        else if (sess.isUntitled) await saveDocument();
         else await saveAs();
         break;
       case 'print':
-        if (hasActiveDoc && session.mode === 'preview') window.print();
+        if (hasActiveDoc() && !isViewing() && sess.mode === 'preview') window.print();
         break;
       case 'theme': {
         const before = appearance;
@@ -1323,10 +1690,11 @@ export function createApp({ mountEl, viewers = [] }) {
         await showAboutDialog();
         break;
       case 'clear':
-        if (hasActiveDoc && (await confirmClear(session.name))) {
-          session.applyAtomic({ text: '', start: 0, end: 0 });
+        if (hasActiveDoc() && !isViewing() && (await confirmClear(sess.name))) {
+          sess.applyAtomic({ text: '', start: 0, end: 0 });
           editorView.setValue('', 0, 0);
-          if (session.mode === 'preview') preview.render('');
+          if (sess.mode === 'preview') preview.render('');
+          scheduleDraft();
           scheduleAutosave();
         }
         break;
@@ -1361,10 +1729,12 @@ export function createApp({ mountEl, viewers = [] }) {
     dragDepth = 0;
     dropOverlay.hidden = true;
     if (!ev.dataTransfer) return;
-    if (!(await confirmDiscard())) return;
     try {
       const res = await workspace.importDataTransfer(ev.dataTransfer);
       if (res.kind === 'folder') {
+        if (!(await confirmDiscardAllTabs())) return;
+        leaveActiveTab({ skipDraft: true });
+        tabs.resetAll();
         entries = res.entries;
         currentFolder = '';
         sidebarOpen = true;
@@ -1374,14 +1744,15 @@ export function createApp({ mountEl, viewers = [] }) {
           clearExternalFileSnapshot(),
         ]);
         const firstMd = entries?.find((e) => !findViewerForExtension(viewers, e.ext));
-        if (firstMd) await openById(firstMd.id);
+        if (firstMd) await _openById(firstMd.id);
         persistSessionNow();
         renderChrome();
         await persistPromise;
       } else if (res.ids.length > 0) {
-        history.length = 0;
+        if (!(await confirmDiscard())) return;
+        activeTab().history.length = 0;
         const persistPromise = persistExternalStorage(res.ids[0]);
-        await openById(res.ids[0]);
+        await _openById(res.ids[0]);
         persistSessionNow();
         await persistPromise;
       }
@@ -1399,56 +1770,134 @@ export function createApp({ mountEl, viewers = [] }) {
   }
 
   document.addEventListener('keydown', (ev) => {
-    if (ev.altKey && ev.key === 'ArrowLeft' && history.length) {
+    if (
+      ev.key === 'Escape' &&
+      findOpen &&
+      !ev.defaultPrevented &&
+      !document.querySelector('.momo-scrim, .momo-menu')
+    ) {
       ev.preventDefault();
-      void goBack();
+      closeFind();
       return;
+    }
+    if (ev.altKey && ev.key === 'ArrowLeft') {
+      if (findOpen) {
+        ev.preventDefault();
+        closeFind();
+        return;
+      }
+      if (isViewing() || activeHistory().length) {
+        ev.preventDefault();
+        void goBack();
+        return;
+      }
     }
     const mod = ev.ctrlKey || ev.metaKey;
     if (!mod) return;
     const key = ev.key.toLowerCase();
+    const docActive = hasActiveDoc() && !isViewing();
+    const sess = activeSession();
     if (key === 'o' && workspace.hasWorkspace) {
       ev.preventDefault();
       void findWorkspaceFile();
-    } else if (key === 'f' && hasActiveDoc) {
+    } else if (key === 'f' && docActive) {
       ev.preventDefault();
       openSearch();
-    } else if (key === 'p' && hasActiveDoc) {
+    } else if (key === 'p' && docActive) {
       ev.preventDefault();
       void toggleMode();
-    } else if (key === 's' && hasActiveDoc) {
+    } else if (key === 's' && docActive) {
       ev.preventDefault();
       void saveDocument();
-    } else if (key === 'b' && hasActiveDoc && session.mode === 'edit') {
+    } else if (key === 'b' && docActive && sess.mode === 'edit') {
       ev.preventDefault();
       applyFormat(MarkdownFormat.bold);
-    } else if (key === 'i' && hasActiveDoc && session.mode === 'edit') {
+    } else if (key === 'i' && docActive && sess.mode === 'edit') {
       ev.preventDefault();
       applyFormat(MarkdownFormat.italic);
-    } else if (key === 'k' && hasActiveDoc && session.mode === 'edit') {
+    } else if (key === 'k' && docActive && sess.mode === 'edit') {
       ev.preventDefault();
       applyFormat(MarkdownFormat.link);
-    } else if (/^[0-6]$/.test(key) && hasActiveDoc && session.mode === 'edit') {
+    } else if (/^[0-6]$/.test(key) && docActive && sess.mode === 'edit') {
       ev.preventDefault();
       const lvl = Number.parseInt(key, 10);
       applyFormat((v) => MarkdownFormat.heading(v, lvl));
-    } else if (key === 'z' && hasActiveDoc && session.mode === 'edit') {
+    } else if (key === 'z' && docActive && sess.mode === 'edit') {
       if (document.activeElement?.tagName === 'INPUT') return;
       ev.preventDefault();
       if (ev.shiftKey) {
-        if (session.redo()) editorView.setValue(session.text, session.selectionStart, session.selectionEnd);
-      } else if (session.undo()) {
-        editorView.setValue(session.text, session.selectionStart, session.selectionEnd);
+        if (sess.redo()) editorView.setValue(sess.text, sess.selectionStart, sess.selectionEnd);
+      } else if (sess.undo()) {
+        editorView.setValue(sess.text, sess.selectionStart, sess.selectionEnd);
       }
+      scheduleDraft();
       scheduleAutosave();
-    } else if (key === 'y' && hasActiveDoc && session.mode === 'edit') {
+    } else if (key === 'y' && docActive && sess.mode === 'edit') {
       ev.preventDefault();
-      if (session.redo()) editorView.setValue(session.text, session.selectionStart, session.selectionEnd);
+      if (sess.redo()) editorView.setValue(sess.text, sess.selectionStart, sess.selectionEnd);
+      scheduleDraft();
       scheduleAutosave();
     }
   });
 
-  async function restoreRestoredWorkspace() {
+  async function restoreBackgroundTabs() {
+    const active = activeTab();
+    for (const tab of [...tabs.tabs]) {
+      if (tab === active) continue;
+      if (tab.viewer) {
+        const viewerExists = (entries || []).some((e) => e.id === tab.viewer.id);
+        if (!viewerExists) tab.viewer = null;
+      }
+      const targetId = tab.restoreFileId;
+      if (targetId) {
+        tab.restoreFileId = null;
+        const entry = (entries || []).find((e) => e.id === targetId);
+        if (entry && !findViewerForExtension(viewers, entry.ext)) {
+          try {
+            const file = await workspace.readDocument(entry.id);
+            tab.session.load(file);
+            if (tab.restoreMode === 'edit') tab.session.setMode('edit');
+            tab.hasDoc = true;
+            const bgDraft = store.getDraft(file.id);
+            if (bgDraft && bgDraft.text !== tab.session.text) {
+              tab.session.setMode('edit');
+              tab.session.applyAtomic({
+                text: bgDraft.text,
+                start: bgDraft.text.length,
+                end: bgDraft.text.length,
+              });
+            }
+            continue;
+          } catch {
+            // Fall through to drop unreadable background tab if no viewer.
+          }
+        }
+        tab.hasDoc = false;
+        if (!tab.viewer) tabs.dropTab(tab);
+        continue;
+      }
+
+      const bgDraft = store.getDraft(tab.untitledDraftKey);
+      if (bgDraft || tab.hasDoc) {
+        tab.session.newDocument();
+        tab.hasDoc = true;
+        if (bgDraft) {
+          tab.session.applyAtomic({
+            text: bgDraft.text,
+            start: bgDraft.text.length,
+            end: bgDraft.text.length,
+          });
+        } else if (tab.restoreMode === 'preview') {
+          tab.session.setMode('preview');
+        }
+      } else if (!tab.viewer) {
+        tabs.dropTab(tab);
+      }
+    }
+    tabs.persist();
+  }
+
+  async function restoreRestoredWorkspace({ preserveTabs = true } = {}) {
     entries = workspace.listEntries();
     const savedFolderValid =
       currentFolder &&
@@ -1458,43 +1907,81 @@ export function createApp({ mountEl, viewers = [] }) {
     if (!savedFolderValid) currentFolder = '';
     renderChrome();
 
-    const targetId = savedSession.lastFileId;
+    if (!preserveTabs) {
+      tabs.resetAll();
+      const firstMd = (entries || []).find((e) => !findViewerForExtension(viewers, e.ext));
+      if (firstMd) await _openById(firstMd.id);
+      return;
+    }
+
+    const act = activeTab();
+    const savedViewer =
+      act.viewer && (entries || []).some((e) => e.id === act.viewer.id) ? act.viewer : null;
+    act.viewer = null;
+
+    const targetId = act.restoreFileId || savedSession.lastFileId;
+    const targetMode = act.restoreFileId ? act.restoreMode : savedSession.lastMode;
+    act.restoreFileId = null;
+
+    let openedDoc = false;
     if (targetId && targetId.startsWith('__external_')) {
       const extSnap = await loadExternalFileSnapshot();
       if (extSnap) {
         const res = await workspace.restoreFileFromSnapshot(extSnap);
         if (res.status === 'restored' && res.doc) {
-          await loadDocument(res.doc, { initialMode: savedSession.lastMode });
-          await offerDraftRecovery();
-          return;
+          await loadDocumentIntoActiveTab(res.doc, { initialMode: targetMode });
+          openedDoc = true;
+        }
+      }
+    } else if (targetId) {
+      const targetEntry = (entries || []).find((e) => e.id === targetId);
+      if (targetEntry && !findViewerForExtension(viewers, targetEntry.ext)) {
+        openedDoc = await _openById(targetEntry.id, { initialMode: targetMode });
+      }
+    }
+
+    if (!openedDoc) {
+      const untitledDraft = store.getDraft(act.untitledDraftKey);
+      if (untitledDraft || act.hasDoc) {
+        act.hasDoc = Boolean(act.hasDoc && !untitledDraft);
+        if (act.hasDoc) {
+          act.session.newDocument();
+          enterActiveTabContent();
+        }
+      } else if (!savedViewer && tabs.count === 1) {
+        const firstMd = (entries || []).find((e) => !findViewerForExtension(viewers, e.ext));
+        if (firstMd) {
+          openedDoc = await _openById(firstMd.id);
         }
       }
     }
-    const targetEntry = targetId && (entries || []).find((e) => e.id === targetId);
-    if (targetEntry && !findViewerForExtension(viewers, targetEntry.ext)) {
-      await openById(targetEntry.id, { initialMode: savedSession.lastMode });
-      await offerDraftRecovery();
-      return;
-    }
-    const firstMd = (entries || []).find((e) => !findViewerForExtension(viewers, e.ext));
-    if (firstMd) {
-      await openById(firstMd.id);
+
+    await restoreBackgroundTabs();
+
+    if (savedViewer) {
+      tabs.showViewer(savedViewer);
+      showInSidebar(savedViewer.id);
+      renderChrome();
+      await syncActiveViewer();
+    } else {
+      await offerDraftRecoveryForActiveTab();
     }
   }
 
   async function openRecent(id) {
     const item = recentEntries.find((entry) => entry && entry.id === id);
     if (!item) return;
-    if (!(await confirmDiscard())) return;
     if (item.kind === 'folder') {
+      if (!(await confirmDiscardAllTabs())) return;
       if (item.handle) {
         const status = await workspace.restoreFolderFromHandle(item.handle, { request: true });
         if (status === 'restored') {
+          leaveActiveTab({ skipDraft: true });
           await clearExternalFileHandle();
           await clearExternalFileSnapshot();
           await persistWorkspaceStorage();
           sidebarOpen = window.innerWidth >= MOBILE_BREAKPOINT;
-          await restoreRestoredWorkspace();
+          await restoreRestoredWorkspace({ preserveTabs: false });
           renderChrome();
           return;
         }
@@ -1508,11 +1995,12 @@ export function createApp({ mountEl, viewers = [] }) {
       if (folderSnapshot) {
         const status = workspace.restoreFolderFromSnapshot(folderSnapshot);
         if (status === 'restored') {
+          leaveActiveTab({ skipDraft: true });
           await clearExternalFileHandle();
           await clearExternalFileSnapshot();
           await persistWorkspaceStorage({ reuseSnapshot: true });
           sidebarOpen = window.innerWidth >= MOBILE_BREAKPOINT;
-          await restoreRestoredWorkspace();
+          await restoreRestoredWorkspace({ preserveTabs: false });
           renderChrome();
           return;
         }
@@ -1521,17 +2009,18 @@ export function createApp({ mountEl, viewers = [] }) {
       renderWelcomeRecents();
       showToast('Could not reopen the folder.');
     } else if (item.kind === 'file') {
+      if (!(await confirmDiscard())) return;
       if (item.handle) {
         const res = await workspace.restoreFileFromHandle(item.handle, { request: true });
         if (res.status === 'restored' && res.doc) {
           await persistExternalStorage(res.doc.id);
-          history.length = 0;
-          await loadDocument(res.doc, { initialMode: savedSession.lastMode });
+          activeTab().history.length = 0;
+          await loadDocumentIntoActiveTab(res.doc, { initialMode: 'preview' });
           if (window.innerWidth < MOBILE_BREAKPOINT) {
             sidebarOpen = false;
             renderChrome();
           }
-          await offerDraftRecovery();
+          await offerDraftRecoveryForActiveTab();
           return;
         }
         recentEntries = await removeRecentEntry(id);
@@ -1545,13 +2034,13 @@ export function createApp({ mountEl, viewers = [] }) {
         const res = await workspace.restoreFileFromSnapshot(fileSnapshot);
         if (res.status === 'restored' && res.doc) {
           await persistExternalStorage(res.doc.id, { reuseName: fileSnapshot.name });
-          history.length = 0;
-          await loadDocument(res.doc, { initialMode: savedSession.lastMode });
+          activeTab().history.length = 0;
+          await loadDocumentIntoActiveTab(res.doc, { initialMode: 'preview' });
           if (window.innerWidth < MOBILE_BREAKPOINT) {
             sidebarOpen = false;
             renderChrome();
           }
-          await offerDraftRecovery();
+          await offerDraftRecoveryForActiveTab();
           return;
         }
       }
@@ -1575,10 +2064,11 @@ export function createApp({ mountEl, viewers = [] }) {
           handle: dirHandle,
         });
         renderWelcomeRecents();
-        await restoreRestoredWorkspace();
+        await restoreRestoredWorkspace({ preserveTabs: true });
         return;
       }
       if (status === 'needs-permission') {
+        tabs.resetAll();
         recentEntries = await addRecentEntry({
           kind: 'folder',
           name: dirHandle.name,
@@ -1601,7 +2091,7 @@ export function createApp({ mountEl, viewers = [] }) {
           hasSnapshot: true,
         });
         renderWelcomeRecents();
-        await restoreRestoredWorkspace();
+        await restoreRestoredWorkspace({ preserveTabs: true });
         return;
       }
       void clearWorkspaceSnapshot();
@@ -1617,11 +2107,16 @@ export function createApp({ mountEl, viewers = [] }) {
           handle: fileHandle,
         });
         renderWelcomeRecents();
-        await loadDocument(res.doc, { initialMode: savedSession.lastMode });
-        await offerDraftRecovery();
+        const act = activeTab();
+        const mode = act.restoreFileId ? act.restoreMode : savedSession.lastMode;
+        act.restoreFileId = null;
+        await loadDocumentIntoActiveTab(res.doc, { initialMode: mode });
+        await restoreBackgroundTabs();
+        await offerDraftRecoveryForActiveTab();
         return;
       }
       if (res.status === 'needs-permission') {
+        tabs.resetAll();
         recentEntries = await addRecentEntry({
           kind: 'file',
           name: fileHandle.name,
@@ -1643,35 +2138,43 @@ export function createApp({ mountEl, viewers = [] }) {
           hasSnapshot: true,
         });
         renderWelcomeRecents();
-        await loadDocument(res.doc, { initialMode: savedSession.lastMode });
-        await offerDraftRecovery();
+        const act = activeTab();
+        const mode = act.restoreFileId ? act.restoreMode : savedSession.lastMode;
+        act.restoreFileId = null;
+        await loadDocumentIntoActiveTab(res.doc, { initialMode: mode });
+        await restoreBackgroundTabs();
+        await offerDraftRecoveryForActiveTab();
         return;
       }
       void clearExternalFileSnapshot();
     }
 
-    const draft = store.getDraft();
-    if (draft && draft.key === 'untitled') {
-      await offerDraftRecovery();
+    // No folder or external file restored: drop stale file-backed tabs and recover untitled drafts.
+    const act = activeTab();
+    if (act.restoreFileId) {
+      act.restoreFileId = null;
+      act.hasDoc = false;
     }
+    act.viewer = null;
+    await restoreBackgroundTabs();
+    if (act.hasDoc) {
+      act.session.newDocument();
+      enterActiveTabContent();
+    }
+    await offerDraftRecoveryForActiveTab();
   }
 
   window.addEventListener('beforeunload', (ev) => {
-    rememberPosition();
-    writeDraftNow();
-    persistSessionNow();
-    // Unsaved text, or a workspace copy still being written: ask before leaving. Browsers
-    // show their own generic message; a custom text is not allowed.
-    if ((hasActiveDoc && session.isDirty) || savingCount > 0) {
+    flushAllTabs();
+    const anyDirty = tabs.tabs.some((t) => t.hasDoc && t.session.isDirty);
+    if (anyDirty || savingCount > 0) {
       ev.preventDefault();
       ev.returnValue = '';
     }
   });
 
   window.addEventListener('pagehide', () => {
-    rememberPosition();
-    writeDraftNow();
-    persistSessionNow();
+    flushAllTabs();
   });
 
   let wasDesktop = window.innerWidth >= MOBILE_BREAKPOINT;
@@ -1679,10 +2182,10 @@ export function createApp({ mountEl, viewers = [] }) {
     const isDesktop = window.innerWidth >= MOBILE_BREAKPOINT;
     if (isDesktop === wasDesktop) return;
     wasDesktop = isDesktop;
-    if (isDesktop && !sidebarOpen && !hasActiveDoc) {
+    if (isDesktop && !sidebarOpen && !hasActiveDoc() && !isViewing()) {
       sidebarOpen = true;
       renderChrome();
-    } else if (!isDesktop && sidebarOpen && hasActiveDoc) {
+    } else if (!isDesktop && sidebarOpen && (hasActiveDoc() || isViewing())) {
       sidebarOpen = false;
       renderChrome();
     }
@@ -1691,9 +2194,7 @@ export function createApp({ mountEl, viewers = [] }) {
   function onVisibilityChange() {
     if (document.visibilityState === 'hidden') {
       leftTab = true;
-      rememberPosition();
-      writeDraftNow();
-      persistSessionNow();
+      flushAllTabs();
     } else if (document.visibilityState === 'visible' && leftTab) {
       leftTab = false;
       void refreshWorkspace();
@@ -1714,7 +2215,7 @@ export function createApp({ mountEl, viewers = [] }) {
       if (autosaveTimer !== null) clearTimeout(autosaveTimer);
       if (savedTimer !== null) clearTimeout(savedTimer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      activePdfClose?.();
+      unmountViewerDOM({ notifyModel: false });
       laser.destroy();
       editorView.destroy();
       preview.destroy();

@@ -12,6 +12,11 @@
   animation: momo-fade-in 140ms ease;
 }
 
+.image-overlay.inline {
+  position: absolute;
+  z-index: 10;
+}
+
 .image-topbar {
   height: 48px;
   width: 100%;

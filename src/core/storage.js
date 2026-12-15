@@ -15,12 +15,17 @@ const KEYS = {
   positions: 'momo_web_positions',
   pdfOriginal: 'momo_web_pdf_original',
   session: 'momo_web_session',
+  tabs: 'momo_web_tabs',
   draft: 'momo_web_draft',
+  draftPrefix: 'momo_web_draft:',
+  draftKeys: 'momo_web_draft_keys',
 };
 
 const MAX_RECENT_LANGUAGES = 3;
 const MAX_POSITIONS = 200;
 const MAX_PDF_ORIGINAL = 100;
+const MAX_DRAFTS = 50;
+const DRAFT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 function safeGet(key) {
   try {
@@ -169,32 +174,158 @@ export function createSettingsStore() {
     });
   }
 
-  function getDraft() {
-    const raw = safeJsonGet(KEYS.draft, null);
+  function loadDraftKeys() {
+    const raw = safeJsonGet(KEYS.draftKeys, []);
+    return Array.isArray(raw) ? raw.filter((k) => typeof k === 'string' && k.length > 0) : [];
+  }
+
+  function saveDraftKeys(keys) {
+    if (!keys.length) safeRemove(KEYS.draftKeys);
+    else safeSet(KEYS.draftKeys, JSON.stringify(keys));
+  }
+
+  function decodeDraft(raw, fallbackKey) {
     if (!raw || typeof raw !== 'object' || typeof raw.text !== 'string') return null;
     return {
-      key: typeof raw.key === 'string' ? raw.key : 'untitled',
+      key: typeof raw.key === 'string' ? raw.key : fallbackKey || 'untitled',
       name: typeof raw.name === 'string' ? raw.name : 'Untitled',
       text: raw.text,
       savedAt: Number.isFinite(raw.savedAt) ? raw.savedAt : 0,
     };
   }
 
-  function saveDraft({ key, name, text }) {
+  function getDraft(key) {
+    if (typeof key === 'string' && key.length > 0) {
+      const storageKey = KEYS.draftPrefix + key;
+      const rawStr = safeGet(storageKey);
+      if (rawStr !== null) {
+        try {
+          const decoded = decodeDraft(JSON.parse(rawStr), key);
+          if (decoded) return decoded;
+        } catch {
+          // Corrupt entry is evicted.
+        }
+        safeRemove(storageKey);
+      }
+      const legacy = decodeDraft(safeJsonGet(KEYS.draft, null), 'untitled');
+      return legacy && legacy.key === key ? legacy : null;
+    }
+
+    const keys = loadDraftKeys();
+    for (const k of keys) {
+      const found = getDraft(k);
+      if (found) return found;
+    }
+    return decodeDraft(safeJsonGet(KEYS.draft, null), 'untitled');
+  }
+
+  function saveDraft({ key, name, text, savedAt = Date.now() }) {
+    const resolvedKey = key || 'untitled';
+    const payload = {
+      key: resolvedKey,
+      name: name || 'Untitled',
+      text,
+      savedAt,
+    };
+    safeSet(KEYS.draftPrefix + resolvedKey, JSON.stringify(payload));
+    const nextKeys = [resolvedKey, ...loadDraftKeys().filter((k) => k !== resolvedKey)];
+    while (nextKeys.length > MAX_DRAFTS) {
+      const evicted = nextKeys.pop();
+      safeRemove(KEYS.draftPrefix + evicted);
+    }
+    saveDraftKeys(nextKeys);
+  }
+
+  function clearDraft(key) {
+    if (typeof key === 'string' && key.length > 0) {
+      safeRemove(KEYS.draftPrefix + key);
+      saveDraftKeys(loadDraftKeys().filter((k) => k !== key));
+      const legacy = decodeDraft(safeJsonGet(KEYS.draft, null), 'untitled');
+      if (legacy && legacy.key === key) safeRemove(KEYS.draft);
+      return;
+    }
+    for (const k of loadDraftKeys()) {
+      safeRemove(KEYS.draftPrefix + k);
+    }
+    saveDraftKeys([]);
+    safeRemove(KEYS.draft);
+  }
+
+  function migrateDrafts(now = Date.now()) {
+    const cutoff = now - DRAFT_MAX_AGE_MS;
+    const legacy = decodeDraft(safeJsonGet(KEYS.draft, null), 'untitled');
+    if (legacy) {
+      if (legacy.savedAt === 0 || legacy.savedAt >= cutoff) {
+        if (!safeGet(KEYS.draftPrefix + legacy.key)) {
+          saveDraft({
+            key: legacy.key,
+            name: legacy.name,
+            text: legacy.text,
+            savedAt: legacy.savedAt || now,
+          });
+        }
+      }
+      safeRemove(KEYS.draft);
+    }
+    const validKeys = [];
+    for (const k of loadDraftKeys()) {
+      const d = getDraft(k);
+      if (!d || (d.savedAt > 0 && d.savedAt < cutoff)) {
+        safeRemove(KEYS.draftPrefix + k);
+      } else {
+        validKeys.push(k);
+      }
+    }
+    saveDraftKeys(validKeys);
+  }
+
+  function loadTabs() {
+    const raw = safeJsonGet(KEYS.tabs, null);
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.tabs)) {
+      return { tabs: [], activeIndex: 0 };
+    }
+    const tabs = [];
+    for (const item of raw.tabs) {
+      if (!item || typeof item !== 'object') continue;
+      const viewer =
+        item.viewer &&
+        typeof item.viewer === 'object' &&
+        typeof item.viewer.id === 'string' &&
+        typeof item.viewer.name === 'string'
+          ? {
+              id: item.viewer.id,
+              name: item.viewer.name,
+              ext: typeof item.viewer.ext === 'string' ? item.viewer.ext : '',
+            }
+          : null;
+      tabs.push({
+        fileId: typeof item.fileId === 'string' ? item.fileId : null,
+        draftKey: typeof item.draftKey === 'string' ? item.draftKey : 'untitled',
+        mode: item.mode === 'edit' ? 'edit' : 'preview',
+        hasDoc: Boolean(item.hasDoc),
+        viewer,
+      });
+    }
+    const rawActive = Number.isInteger(raw.activeIndex) ? raw.activeIndex : 0;
+    const activeIndex = tabs.length ? Math.max(0, Math.min(rawActive, tabs.length - 1)) : 0;
+    return { tabs, activeIndex };
+  }
+
+  function saveTabs(tabs, activeIndex = 0) {
+    if (!Array.isArray(tabs) || !tabs.length) {
+      safeRemove(KEYS.tabs);
+      return;
+    }
     safeSet(
-      KEYS.draft,
+      KEYS.tabs,
       JSON.stringify({
-        key: key || 'untitled',
-        name: name || 'Untitled',
-        text,
-        savedAt: Date.now(),
+        tabs,
+        activeIndex: Math.max(0, Math.min(activeIndex, tabs.length - 1)),
       }),
     );
   }
 
-  function clearDraft() {
-    safeRemove(KEYS.draft);
-  }
+  migrateDrafts();
 
   function clearSessionState() {
     positions.clear();
@@ -216,6 +347,9 @@ export function createSettingsStore() {
     getDraft,
     saveDraft,
     clearDraft,
+    migrateDrafts,
+    loadTabs,
+    saveTabs,
     clearSessionState,
   };
 }

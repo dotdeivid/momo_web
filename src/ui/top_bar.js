@@ -1,6 +1,8 @@
 /**
- * Top bar: Files toggle, optional Back button, filename, Read only badge,
- * dirty/saved indicator, Undo/Redo, Search, Preview/Edit toggle and Overflow menu.
+ * Top bar: Files toggle, optional link-history Back button, scrollable document tab strip
+ * (with per-tab dirty dot, Read only badge, × close and + new tab), saved/saving status,
+ * Undo/Redo, Laser pointer, Search, Preview/Edit toggle and Overflow menu.
+ * Mirrors lib/ui/chrome.dart TopBar + _TabChip.
  */
 
 import { openPopupMenu } from './dialogs.js';
@@ -9,6 +11,9 @@ import { iconSvg } from './icons.js';
 export function createTopBar({
   onFiles,
   onBack,
+  onSelectTab,
+  onCloseTab,
+  onAddTab,
   onUndo,
   onRedo,
   onLaser,
@@ -42,25 +47,40 @@ export function createTopBar({
   backBtn.hidden = true;
   backBtn.addEventListener('click', onBack);
 
+  // Shown only on the empty Welcome screen when no tab/viewer is active yet.
   const titleCluster = document.createElement('div');
   titleCluster.className = 'title-cluster';
 
   const fileNameEl = document.createElement('span');
   fileNameEl.className = 'file-name';
   fileNameEl.textContent = 'Momo';
+  titleCluster.appendChild(fileNameEl);
 
-  const readOnlyBadge = document.createElement('span');
-  readOnlyBadge.className = 'read-only-badge';
-  readOnlyBadge.textContent = 'Read only';
-  readOnlyBadge.hidden = true;
+  // Horizontal scrollable tab strip + "+" button once any document, viewer or 2nd tab is open.
+  const tabStrip = document.createElement('div');
+  tabStrip.className = 'tab-strip';
+  tabStrip.setAttribute('role', 'tablist');
+  tabStrip.setAttribute('aria-label', 'Open documents');
+  tabStrip.hidden = true;
 
-  titleCluster.append(fileNameEl, readOnlyBadge);
+  const newTabBtn = document.createElement('button');
+  newTabBtn.type = 'button';
+  newTabBtn.className = 'bar-icon-btn ink tab-new-btn';
+  newTabBtn.title = 'New tab';
+  newTabBtn.setAttribute('aria-label', 'New tab');
+  newTabBtn.innerHTML = iconSvg('add', 20);
+  newTabBtn.addEventListener('click', () => onAddTab?.());
 
-  const dirtyDot = document.createElement('span');
-  dirtyDot.className = 'dirty-dot';
-  dirtyDot.title = 'Unsaved changes';
-  dirtyDot.setAttribute('aria-label', 'Unsaved changes');
-  dirtyDot.hidden = true;
+  tabStrip.addEventListener(
+    'wheel',
+    (ev) => {
+      if (ev.deltaY && !ev.deltaX && tabStrip.scrollWidth > tabStrip.clientWidth) {
+        tabStrip.scrollLeft += ev.deltaY;
+        ev.preventDefault();
+      }
+    },
+    { passive: false },
+  );
 
   const savedBadge = document.createElement('span');
   savedBadge.className = 'saved-badge';
@@ -126,12 +146,15 @@ export function createTopBar({
 
   let lastState = {
     hasDoc: false,
+    viewing: false,
     canFindFiles: false,
     previewing: true,
   };
+  let lastTabsSig = '';
+  let lastCurrentTab = -1;
 
   menuBtn.addEventListener('click', () => {
-    const { hasDoc, canFindFiles, previewing } = lastState;
+    const { hasDoc, viewing, canFindFiles, previewing } = lastState;
     const openSubmenu = [
       { id: 'open_file', label: 'File' },
       { id: 'open_folder', label: 'Folder' },
@@ -140,28 +163,33 @@ export function createTopBar({
     if (canFindFiles) {
       openSubmenu.push({ id: 'find_file', label: 'Find file…' });
     }
+    const openGroup = [
+      { id: 'new', label: 'New' },
+      {
+        id: 'open',
+        label: 'Open',
+        submenu: [openSubmenu],
+      },
+    ];
+    const appearanceGroup = [
+      { id: 'theme', label: 'Theme' },
+      { id: 'about', label: 'About Momo' },
+    ];
+    const groups = viewing
+      ? [openGroup, appearanceGroup]
+      : [
+          openGroup,
+          [
+            { id: 'save_as', label: 'Save as', disabled: !hasDoc },
+            { id: 'print', label: 'Print/PDF', disabled: !hasDoc || !previewing },
+          ],
+          appearanceGroup,
+          [{ id: 'clear', label: 'Clear document', disabled: !hasDoc }],
+        ];
     openPopupMenu({
       anchor: menuBtn,
       alignRight: true,
-      groups: [
-        [
-          { id: 'new', label: 'New' },
-          {
-            id: 'open',
-            label: 'Open',
-            submenu: [openSubmenu],
-          },
-        ],
-        [
-          { id: 'save_as', label: 'Save as', disabled: !hasDoc },
-          { id: 'print', label: 'Print/PDF', disabled: !hasDoc || !previewing },
-        ],
-        [
-          { id: 'theme', label: 'Theme' },
-          { id: 'about', label: 'About Momo' },
-        ],
-        [{ id: 'clear', label: 'Clear document', disabled: !hasDoc }],
-      ],
+      groups,
       onSelect: onMenuAction,
     });
   });
@@ -171,7 +199,7 @@ export function createTopBar({
     filesBtn,
     backBtn,
     titleCluster,
-    dirtyDot,
+    tabStrip,
     savedBadge,
     savingBadge,
     undoBtn,
@@ -183,12 +211,101 @@ export function createTopBar({
   );
   wrap.appendChild(bar);
 
+  function renderTabs(tabs, currentTab, showReadOnly) {
+    const sig = tabs
+      .map(
+        (t, i) =>
+          `${i}\u0000${t.name}\u0000${t.dirty ? 1 : 0}\u0000${i === currentTab ? 1 : 0}\u0000${
+            i === currentTab && showReadOnly ? 1 : 0
+          }`,
+      )
+      .join('\u0001');
+    if (sig === lastTabsSig) return;
+    lastTabsSig = sig;
+
+    tabStrip.textContent = '';
+    let selectedChip = null;
+
+    tabs.forEach((tab, index) => {
+      const selected = index === currentTab;
+      const chip = document.createElement('div');
+      chip.className = selected ? 'tab-chip selected' : 'tab-chip';
+      chip.setAttribute('role', 'tab');
+      chip.setAttribute('aria-selected', selected ? 'true' : 'false');
+      chip.tabIndex = selected ? 0 : -1;
+      chip.title = tab.name;
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'tab-chip-name';
+      nameEl.textContent = tab.name;
+      chip.appendChild(nameEl);
+
+      if (selected && showReadOnly) {
+        const ro = document.createElement('span');
+        ro.className = 'read-only-badge tab-readonly';
+        ro.textContent = 'Read only';
+        chip.appendChild(ro);
+      }
+
+      if (tab.dirty) {
+        const dot = document.createElement('span');
+        dot.className = 'tab-dirty-dot';
+        dot.title = 'Unsaved changes';
+        dot.setAttribute('aria-label', 'Unsaved changes');
+        chip.appendChild(dot);
+      }
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'tab-close-btn';
+      closeBtn.title = 'Close tab';
+      closeBtn.setAttribute('aria-label', `Close ${tab.name}`);
+      closeBtn.innerHTML = iconSvg('close', 15);
+      closeBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        onCloseTab?.(index);
+      });
+      chip.appendChild(closeBtn);
+
+      chip.addEventListener('click', () => onSelectTab?.(index));
+      chip.addEventListener('auxclick', (ev) => {
+        if (ev.button === 1) {
+          ev.preventDefault();
+          onCloseTab?.(index);
+        }
+      });
+      chip.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          onSelectTab?.(index);
+        }
+      });
+
+      if (selected) selectedChip = chip;
+      tabStrip.appendChild(chip);
+    });
+
+    tabStrip.appendChild(newTabBtn);
+
+    if (selectedChip && currentTab !== lastCurrentTab) {
+      lastCurrentTab = currentTab;
+      requestAnimationFrame(() => {
+        selectedChip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      });
+    } else {
+      lastCurrentTab = currentTab;
+    }
+  }
+
   function update({
+    tabs = [],
+    currentTab = 0,
+    showTabs = false,
+    viewing = false,
     hasDoc,
     canShowSidebar = true,
     canFindFiles = false,
     hasHistory,
-    fileName,
     dirty,
     saved,
     saving = false,
@@ -199,29 +316,34 @@ export function createTopBar({
     previewing,
     hidden,
   }) {
-    lastState = { hasDoc, canFindFiles, previewing };
+    const hasActiveDoc = Boolean(hasDoc && !viewing);
+    lastState = { hasDoc: hasActiveDoc, viewing, canFindFiles, previewing };
     wrap.classList.toggle('hidden', Boolean(hidden));
     filesBtn.hidden = !canShowSidebar;
-    backBtn.hidden = !hasHistory;
-    fileNameEl.textContent = hasDoc ? fileName : 'Momo';
-    readOnlyBadge.hidden = !hasDoc || !readOnly;
-    dirtyDot.hidden = !hasDoc || !dirty;
-    savingBadge.hidden = !saving;
-    savedBadge.hidden = !hasDoc || dirty || !saved || saving;
+    backBtn.hidden = Boolean(viewing) || !hasHistory;
 
-    undoBtn.hidden = !hasDoc || previewing;
-    redoBtn.hidden = !hasDoc || previewing;
+    titleCluster.hidden = Boolean(showTabs);
+    tabStrip.hidden = !showTabs;
+    if (showTabs) {
+      renderTabs(tabs, currentTab, Boolean(readOnly && !viewing));
+    }
+
+    savingBadge.hidden = !saving;
+    savedBadge.hidden = !hasActiveDoc || dirty || !saved || saving;
+
+    undoBtn.hidden = !hasActiveDoc || previewing;
+    redoBtn.hidden = !hasActiveDoc || previewing;
     undoBtn.disabled = !canUndo;
     redoBtn.disabled = !canRedo;
 
-    laserBtn.hidden = !hasDoc || !previewing;
+    laserBtn.hidden = !hasActiveDoc || !previewing;
     laserBtn.classList.toggle('laser-on', Boolean(laserOn));
     laserBtn.setAttribute('aria-pressed', laserOn ? 'true' : 'false');
     laserBtn.title = laserOn ? 'Laser pointer on' : 'Laser pointer';
     laserBtn.setAttribute('aria-label', laserBtn.title);
 
-    searchBtn.hidden = !hasDoc;
-    toggleBtn.hidden = !hasDoc;
+    searchBtn.hidden = !hasActiveDoc;
+    toggleBtn.hidden = !hasActiveDoc;
     if (previewing) {
       toggleBtn.title = 'Edit';
       toggleBtn.setAttribute('aria-label', 'Edit');
