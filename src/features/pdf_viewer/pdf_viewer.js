@@ -70,6 +70,7 @@ export function createPdfViewer() {
     extensions: new Set(['pdf']),
 
     async open({
+      container = null,
       entry,
       readBytes,
       getAppearance,
@@ -77,6 +78,7 @@ export function createPdfViewer() {
       setOriginal,
       onToast,
       registerClose,
+      registerRefresh,
       onClose,
     }) {
       ensureStylesheet();
@@ -91,8 +93,8 @@ export function createPdfViewer() {
       const renderedKeys = new Map(); // pageIndex -> renderKey
 
       const overlay = document.createElement('div');
-      overlay.className = 'pdf-overlay';
-      overlay.setAttribute('role', 'dialog');
+      overlay.className = container ? 'pdf-overlay inline' : 'pdf-overlay';
+      overlay.setAttribute('role', container ? 'region' : 'dialog');
       overlay.setAttribute('aria-label', entry.name);
 
       // Top bar
@@ -155,7 +157,7 @@ export function createPdfViewer() {
       indicator.hidden = true;
 
       overlay.append(bar, scroll, indicator);
-      document.body.appendChild(overlay);
+      (container || document.body).appendChild(overlay);
 
       const pageSlots = [];
       let rawBytes = null;
@@ -271,9 +273,13 @@ export function createPdfViewer() {
         onClose?.();
       }
       registerClose?.(close);
+      registerRefresh?.(() => {
+        if (!closed && pdfDoc) rerenderVisible();
+      });
 
       function onKeyDown(ev) {
         if (ev.key === 'Escape') {
+          if (ev.defaultPrevented || document.querySelector('.momo-scrim, .momo-menu')) return;
           ev.preventDefault();
           close();
         }

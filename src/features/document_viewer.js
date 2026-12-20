@@ -7,7 +7,7 @@
  * {
  *   id: string,
  *   extensions: Set<string>, // lowercase without dot, e.g. new Set(['pdf'])
- *   open({ entry, readBytes, getAppearance, isOriginal, setOriginal, onToast, onClose }): Promise<void>
+ *   open({ container?, entry, readBytes, getAppearance, isOriginal, setOriginal, onToast, registerClose?, registerRefresh?, onClose }): Promise<void>
  * }
  */
 

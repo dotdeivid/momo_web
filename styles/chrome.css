@@ -384,6 +384,95 @@
   padding: 0 4px;
 }
 
+.tab-strip {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tab-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.tab-chip {
+  flex: none;
+  height: 48px;
+  max-width: 180px;
+  padding-left: 12px;
+  padding-right: 2px;
+  display: inline-flex;
+  align-items: center;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.tab-chip:hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.tab-chip.selected {
+  border-bottom-color: var(--text);
+}
+
+.tab-chip-name {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-chip.selected .tab-chip-name {
+  color: var(--text);
+}
+
+.tab-readonly {
+  margin-left: 8px;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+.tab-dirty-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.tab-close-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin-left: 2px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.tab-close-btn:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.tab-new-btn {
+  margin-left: 2px;
+}
+
 .file-name {
   font-family: var(--font-ui);
   font-size: 13px;
@@ -577,6 +666,14 @@
   overflow: hidden;
 }
 
+.viewer-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  background: var(--bg);
+  overflow: hidden;
+}
+
 .preview-scroll {
   position: relative;
   flex: 1 1 0%;
@@ -675,7 +772,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 360px;
+  max-height: min(360px, calc(100dvh - 180px - var(--kb-inset, 0px)));
   overflow-y: auto;
 }
 
@@ -876,8 +973,13 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 16px 16px calc(16px + var(--kb-inset, 0px));
   animation: momo-fade-in 140ms ease;
+}
+
+.momo-scrim.align-top {
+  align-items: flex-start;
+  padding-top: max(20px, env(safe-area-inset-top, 16px));
 }
 
 @keyframes momo-fade-in {
@@ -887,7 +989,7 @@
 
 .momo-card {
   width: 100%;
-  max-height: calc(100dvh - 32px);
+  max-height: calc(100dvh - 32px - var(--kb-inset, 0px));
   overflow-y: auto;
   background: var(--surface);
   color: var(--text);

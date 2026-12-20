@@ -12,6 +12,11 @@
   animation: momo-fade-in 140ms ease;
 }
 
+.pdf-overlay.inline {
+  position: absolute;
+  z-index: 10;
+}
+
 .pdf-topbar {
   height: 48px;
   width: 100%;
@@ -111,4 +116,8 @@
   color: var(--text);
   font-variant-numeric: tabular-nums;
   pointer-events: none;
+}
+
+.pdf-overlay.inline .pdf-page-indicator {
+  position: absolute;
 }
