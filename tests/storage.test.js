@@ -67,3 +67,59 @@ test('settings store persists appearance, positions, pdfOriginal, session, and d
     assert.equal(store2.getDraft(), null);
   });
 });
+
+test('per-key drafts coexist across files/tabs, tolerate corrupt entries, expire old ones and persist tabs', () => {
+  withMockLocalStorage((map) => {
+    // Seed a legacy single-slot draft + a corrupt per-key draft
+    map.set(
+      'momo_web_draft',
+      JSON.stringify({ key: 'legacy.md', name: 'legacy.md', text: '# Legacy', savedAt: Date.now() }),
+    );
+    map.set('momo_web_draft:corrupt.md', '{not-json');
+
+    const store = createSettingsStore();
+    assert.equal(store.getDraft('legacy.md')?.text, '# Legacy');
+    assert.equal(map.has('momo_web_draft'), false);
+    assert.equal(store.getDraft('corrupt.md'), null);
+
+    store.saveDraft({ key: 'notes/a.md', name: 'a.md', text: 'Draft A' });
+    store.saveDraft({ key: 'untitled:2', name: 'Untitled', text: 'Draft B' });
+    assert.equal(store.getDraft('notes/a.md')?.text, 'Draft A');
+    assert.equal(store.getDraft('untitled:2')?.text, 'Draft B');
+
+    store.clearDraft('notes/a.md');
+    assert.equal(store.getDraft('notes/a.md'), null);
+    assert.equal(store.getDraft('untitled:2')?.text, 'Draft B');
+
+    // Expire drafts older than 30 days
+    store.saveDraft({
+      key: 'old.md',
+      name: 'old.md',
+      text: 'stale',
+      savedAt: Date.now() - 31 * 24 * 60 * 60 * 1000,
+    });
+    store.migrateDrafts(Date.now());
+    assert.equal(store.getDraft('old.md'), null);
+    assert.equal(store.getDraft('untitled:2')?.text, 'Draft B');
+
+    // Persist and reload tabs state
+    store.saveTabs(
+      [
+        { fileId: 'notes/a.md', draftKey: 'untitled', mode: 'preview', hasDoc: true, viewer: null },
+        {
+          fileId: null,
+          draftKey: 'untitled:2',
+          mode: 'edit',
+          hasDoc: true,
+          viewer: { id: 'docs/guide.pdf', name: 'guide.pdf', ext: 'pdf' },
+        },
+      ],
+      1,
+    );
+    const loadedTabs = createSettingsStore().loadTabs();
+    assert.equal(loadedTabs.activeIndex, 1);
+    assert.equal(loadedTabs.tabs.length, 2);
+    assert.equal(loadedTabs.tabs[0].fileId, 'notes/a.md');
+    assert.equal(loadedTabs.tabs[1].viewer?.id, 'docs/guide.pdf');
+  });
+});
